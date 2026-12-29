@@ -1,0 +1,8 @@
+{
+  "meta": {
+    "title": "WoW 战斗日志工作台",
+    "description": "像 WCL 一样查看《魔兽世界》战斗日志：战斗分段、DPS/HPS 排行、技能构成、玩家详情、时间线与打断/驱散/阵亡事件；AI 也能直接调用 wowlog_* 工具分析。"
+  },
+  "panel.title": "WoW 战斗日志",
+  "panel.short": "战斗日志"
+}

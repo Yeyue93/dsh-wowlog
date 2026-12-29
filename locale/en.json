@@ -1,0 +1,8 @@
+{
+  "meta": {
+    "title": "WoW Combat Log Workbench",
+    "description": "Read World of Warcraft combat logs like WCL: encounters, damage/healing rankings, ability breakdown, player detail, timeline and key events — plus wowlog_* tools for the AI agent."
+  },
+  "panel.title": "WoW Combat Log",
+  "panel.short": "Combat Log"
+}

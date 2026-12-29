@@ -1,0 +1,48 @@
+{
+  "name": "dsh-wowlog",
+  "version": "0.15.4",
+  "description": "WoW 战斗日志工作台：在本机解析 WoWCombatLog，提供 WCL 风格的伤害/治疗/承伤排行、技能构成、玩家详情、15 秒阵亡回放、时间轴选区、双日志对比、全日志参考分总览与 AI 日志助手。",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "icon": "./icon.svg",
+  "engines": {
+    "dsh": "^0.4.0-rc.1"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "warcraft",
+    "wow",
+    "combatlog",
+    "wcl"
+  ],
+  "files": [
+    "index.js",
+    "engine.js",
+    "wcl.js",
+    "client.js",
+    "icon.svg",
+    "locale",
+    "cordis.patch.yml"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-theme"
+      ],
+      "platform": "web"
+    }
+  }
+}

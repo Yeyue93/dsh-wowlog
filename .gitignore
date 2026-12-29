@@ -1,0 +1,23 @@
+# dependencies
+node_modules/
+
+# build / package output
+release/
+*.tgz
+
+# local battle logs, reports and analysis output
+*.log
+WoWCombatLog*.txt
+reports/
+
+# user configuration and credentials (kept in DSH home storages\dsh-wowlog, never in the repo)
+wcl-api.json
+wcl.json
+wcl-spec-overrides.json
+.env
+.env.*
+
+# editor / OS noise
+.DS_Store
+Thumbs.db
+*.tmp
