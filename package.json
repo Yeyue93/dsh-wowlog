@@ -3,6 +3,14 @@
   "version": "0.15.4",
   "description": "WoW 战斗日志工作台：在本机解析 WoWCombatLog，提供 WCL 风格的伤害/治疗/承伤排行、技能构成、玩家详情、15 秒阵亡回放、时间轴选区、双日志对比、全日志参考分总览与 AI 日志助手。",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Yeyue93/dsh-wowlog.git"
+  },
+  "homepage": "https://github.com/Yeyue93/dsh-wowlog#readme",
+  "bugs": {
+    "url": "https://github.com/Yeyue93/dsh-wowlog/issues"
+  },
   "type": "module",
   "main": "./index.js",
   "icon": "./icon.svg",
