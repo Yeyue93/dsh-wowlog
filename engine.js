@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { inferPlayerClass } from './wcl.js';
 
 /* ----------------------------- 基础工具 ----------------------------- */
 
@@ -69,6 +70,10 @@ const EV_INTERRUPT = 4;
 const EV_DISPEL = 5;
 const EV_DEATH = 6;
 const EV_ABSORB = 7;
+const EV_RESURRECT = 8;
+const FEIGN_RESUME_GRACE_MS = 500;
+const RESURRECTION_AURAS = new Set([20707, 20764, 20765, 20772, 20748, 20777, 10881, 2006, 2008, 20484]);
+const RESURRECTION_AURA_RE = /复活|复生|重生|还魂|先祖之魂|灵魂石|救赎/;
 const RELEVANT_TYPES = new Set([
   ...DAMAGE_TYPES, ...HEAL_TYPES, ...AURA_APPLY_TYPES, ...AURA_REMOVE_TYPES, ...CAST_TYPES,
   'SWING_DAMAGE', 'SWING_MISSED', 'SPELL_MISSED', 'SPELL_PERIODIC_MISSED',
@@ -86,10 +91,11 @@ function newPlayer(guid, name) {
     damage: 0, damageHits: 0, damageCrits: 0, maxHit: 0, damageOverkill: 0,
     heal: 0, healOver: 0, healHits: 0, healCrits: 0, healRaw: 0, absorbed: 0,
     taken: 0, takenHits: 0, takenMax: 0, takenAbsorbed: 0,
-    deaths: 0, interrupts: 0, dispels: 0, casts: 0,
+    deaths: 0, feignDeaths: 0, interrupts: 0, dispels: 0, casts: 0,
     first: Infinity, last: -Infinity,
     dmgBySec: Object.create(null), healBySec: Object.create(null), takenBySec: Object.create(null),
     dmgAb: new Map(), healAb: new Map(), takenAb: new Map(),
+    dmgTargets: new Map(), healTargets: new Map(),
     castAb: new Map(), interruptAb: new Map(), dispelAb: new Map(),
     auras: new Map(), auraActive: new Map(),
   };
@@ -159,6 +165,19 @@ function addAbility(map, id, name, amount, extra) {
     if (amount > a.max) a.max = amount;
     if (extra.over) a.over += extra.over;
   }
+}
+
+// 输出/治疗去向：与伤害、治疗和护盾吸收共用同一批已核定事件，只在完整记录和窗口重算时累加。
+function addTarget(map, key, name, amount) {
+  if (!(amount > 0)) return;
+  const k = String(key || name || '未知目标');
+  let t = map.get(k);
+  if (!t) {
+    t = { guid: key || '', name: name || key || '未知目标', total: 0, hits: 0 };
+    map.set(k, t);
+  } else if (name && (!t.name || t.name === '未知目标')) t.name = name;
+  t.total += amount;
+  t.hits += 1;
 }
 
 function keyEvent(seg, ev) {
@@ -248,6 +267,7 @@ export async function parseLog(filePath, opts = {}) {
   let current = null;
   let currentDateKey = '';
   let dayBase = 0;
+  let deathSeq = 0;
 
   const stream = fs.createReadStream(filePath, { encoding: 'utf8', highWaterMark: 1 << 20 });
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
@@ -383,6 +403,7 @@ export async function parseLog(filePath, opts = {}) {
           t, k: EV_DAMAGE,
           src: dealsDamage ? actor : '',
           dst: isPlayer(dstGuid) ? dstGuid : '',
+          tgid: dstGuid || '', tname: dstName || '',
           id: isSwing ? 'swing' : spellId,
           n: abName, a: effective, c: crit ? 1 : 0, o: Math.max(0, overkill),
         });
@@ -399,6 +420,7 @@ export async function parseLog(filePath, opts = {}) {
           const sec = Math.max(0, Math.floor((t - (seg.start ?? t)) / 1000));
           p.dmgBySec[sec] = (p.dmgBySec[sec] || 0) + effective;
           addAbility(p.dmgAb, isSwing ? 'swing' : spellId, abName, effective, { crit, over: Math.max(0, overkill) });
+          addTarget(p.dmgTargets, dstGuid || dstName, dstName, effective);
         }
         if (isPlayer(dstGuid)) {
           const tp = ensurePlayer(model, seg, dstGuid, dstName);
@@ -439,7 +461,10 @@ export async function parseLog(filePath, opts = {}) {
         }
       }
       if (!isPlayer(actor)) continue;
-      allSeg.rawEvents.push({ t, k: EV_HEAL, src: actor, id: spellId, n: abName, a: effective, r: raw, o: over, c: crit ? 1 : 0 });
+      allSeg.rawEvents.push({
+        t, k: EV_HEAL, src: actor, id: spellId, n: abName, a: effective, r: raw, o: over, c: crit ? 1 : 0,
+        tgid: dstGuid || '', tname: dstName || '',
+      });
       for (const seg of segs) {
         const p = ensurePlayer(model, seg, actor, actorName);
         p.heal += effective; p.healRaw += raw; p.healOver += over; p.healHits += 1;
@@ -448,6 +473,7 @@ export async function parseLog(filePath, opts = {}) {
         const sec = Math.max(0, Math.floor((t - (seg.start ?? t)) / 1000));
         p.healBySec[sec] = (p.healBySec[sec] || 0) + effective;
         addAbility(p.healAb, spellId, abName, effective, { crit, over });
+        addTarget(p.healTargets, dstGuid || dstName, dstName, effective);
       }
       continue;
     }
@@ -477,6 +503,7 @@ export async function parseLog(filePath, opts = {}) {
         t, k: EV_ABSORB,
         src: actor || '',
         dst: isPlayer(victimGuid) ? victimGuid : '',
+        tgid: victimGuid || '', tname: victimName || '',
         id: shieldId || hitId, n: shieldName, tid: hitId, tn: hitName, a: absorbed,
       });
       for (const seg of segs) {
@@ -487,6 +514,8 @@ export async function parseLog(filePath, opts = {}) {
           const sec = Math.max(0, Math.floor((t - (seg.start ?? t)) / 1000));
           p.healBySec[sec] = (p.healBySec[sec] || 0) + absorbed;
           addAbility(p.healAb, shieldId || hitId, shieldName, absorbed, null);
+          // 吸收计入施盾者治疗，但目标占比归到实际被护盾保护的人。
+          addTarget(p.healTargets, victimGuid || victimName, victimName, absorbed);
         }
         if (isPlayer(victimGuid)) {
           const tp = ensurePlayer(model, seg, victimGuid, victimName);
@@ -577,18 +606,29 @@ export async function parseLog(filePath, opts = {}) {
       continue;
     }
 
-    // ---- 死亡 ----
+    // ---- 复活（只作为假死识别的反证，不参与输出/治疗统计）----
+    if (type === 'SPELL_RESURRECT' && isPlayer(f[5])) {
+      const dstGuid = f[5];
+      allSeg.rawEvents.push({
+        t, k: EV_RESURRECT, src: isPlayer(f[1]) ? f[1] : '', sname: unquote(f[2] || ''),
+        dst: dstGuid, id: num(f[9]), n: unquote(f[10] || '未知复活'),
+      });
+      continue;
+    }
+
+    // ---- 倒地（先记录原始 UNIT_DIED；收尾时再区分猎人假死与真实阵亡）----
     if (type === 'UNIT_DIED') {
       const dstGuid = f[5]; const dstName = unquote(f[6] || '');
       if (!isPlayer(dstGuid)) continue;
       registerGlobal(model, dstGuid, dstName);
-      allSeg.rawEvents.push({ t, k: EV_DEATH, guid: dstGuid, n: dstName });
+      const deathId = deathSeq++;
+      allSeg.rawEvents.push({ t, k: EV_DEATH, guid: dstGuid, n: dstName, id: deathId, sid: current ? current.id : 0 });
       for (const seg of segs) {
         const p = ensurePlayer(model, seg, dstGuid, dstName);
         p.deaths += 1; touch(p, t);
         const recap = makeDeathRecap(seg, dstGuid, t);
-        seg.deaths.push({ t, guid: dstGuid, name: dstName, recap });
-        keyEvent(seg, { t, type: 'death', srcGuid: dstGuid, srcName: dstName, spell: '阵亡' });
+        seg.deaths.push({ id: deathId, t, guid: dstGuid, name: dstName, recap, kind: 'death', evidence: null });
+        keyEvent(seg, { t, type: 'death', srcGuid: dstGuid, srcName: dstName, spell: '阵亡', deathId });
       }
       continue;
     }
@@ -602,6 +642,7 @@ export async function parseLog(filePath, opts = {}) {
   allSeg.durationMs = Math.max(0, (allSeg.end ?? 0) - (allSeg.start ?? 0));
   closeAuras(allSeg, allSeg.end ?? allSeg.start);
   allSeg.recent.clear();
+  classifyFeignDeaths(model);
   // 用全局记录校正名字
   for (const seg of model.segments) {
     for (const [guid, p] of seg.players) {
@@ -636,6 +677,130 @@ function closeEncounter(model, seg, endT, success, durationMs) {
   }
 }
 
+/* ----------------------------- 假死识别 ----------------------------- */
+
+function isResurrectionAura(ev) {
+  return RESURRECTION_AURAS.has(ev.id) || RESURRECTION_AURA_RE.test(ev.n || '');
+}
+
+function lowerBoundByT(events, t) {
+  let lo = 0; let hi = events.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (events[mid].t < t) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * 区分猎人的假死与真实阵亡。
+ *
+ * 原始日志的 UNIT_DIED 对假死也会发一条，因此不能直接当阵亡。
+ * 只标记证据充分的：整份日志统一推断为猎人（高/中置信）+ 同场战斗内倒地 0.5 秒后
+ * 本人重新出现 SPELL_CAST_SUCCESS + 倒地至恢复施法前没有 SPELL_RESURRECT / 复活光环。
+ * “倒地后没有承伤”不能作为硬条件：真实日志中假死后常先跳出一条环境/持续伤害，随后照常施法。
+ * 没有恢复施法证据的保持真实阵亡，不猜测、不把真死的美化/队友复活误判为假死。
+ */
+function classifyFeignDeaths(model) {
+  const allSeg = model.segments[0];
+  const raw = allSeg.rawEvents || [];
+  const hunters = new Map();
+  for (const [guid, p] of allSeg.players) {
+    const inf = inferPlayerClass(p);
+    if (inf.classId === 3 && (inf.confidence === 'high' || inf.confidence === 'medium')) hunters.set(guid, inf);
+  }
+
+  // 复活证据：SPELL_RESURRECT 事件 + 玩家目标身上可识别的复活类光环。
+  const resEvents = new Map();
+  const resApplies = new Map();
+  const resIntervals = new Map();
+  const activeResAura = new Map();
+  const addTo = (map, guid, value) => {
+    let list = map.get(guid);
+    if (!list) { list = []; map.set(guid, list); }
+    list.push(value);
+  };
+  for (const ev of raw) {
+    if (ev.k === EV_RESURRECT && ev.dst) {
+      addTo(resEvents, ev.dst, { t: ev.t, id: ev.id, n: ev.n || '复活', source: ev.sname || ev.src || '' });
+    } else if (ev.k === EV_AURA && ev.dst && isResurrectionAura(ev)) {
+      let active = activeResAura.get(ev.dst);
+      if (!active) { active = new Map(); activeResAura.set(ev.dst, active); }
+      const key = ev.id + '|' + ev.ty;
+      if (ev.ap) {
+        addTo(resApplies, ev.dst, { t: ev.t, id: ev.id, n: ev.n || '复活类光环' });
+        if (!active.has(key)) active.set(key, { start: ev.t, id: ev.id, n: ev.n || '复活类光环' });
+      } else {
+        const a = active.get(key);
+        if (a) {
+          addTo(resIntervals, ev.dst, { start: a.start, end: ev.t, id: a.id, n: a.n });
+          active.delete(key);
+        }
+      }
+    }
+  }
+  for (const [guid, active] of activeResAura) {
+    for (const a of active.values()) addTo(resIntervals, guid, { start: a.start, end: Infinity, id: a.id, n: a.n });
+  }
+
+  const rawDeaths = raw.filter((ev) => ev.k === EV_DEATH);
+  for (const ev of rawDeaths) {
+    ev.kind = 'death'; ev.evidence = null; ev.resurrected = false;
+    const inf = hunters.get(ev.guid);
+    if (!inf) continue;
+    const ownerSeg = ev.sid ? model.segments[ev.sid] : allSeg;
+    const endT = Math.max(ev.t, (ownerSeg && ownerSeg.end) ?? allSeg.end ?? ev.t);
+    let firstCast = null; let casts = 0; let takenAfter = 0; let takenHits = 0;
+    for (let i = lowerBoundByT(raw, ev.t + FEIGN_RESUME_GRACE_MS); i < raw.length; i++) {
+      const e = raw[i];
+      if (e.t > endT) break;
+      if (e.k === EV_CAST && e.src === ev.guid) {
+        if (!firstCast) firstCast = e;
+        casts++;
+      } else if (e.k === EV_DAMAGE && e.dst === ev.guid) {
+        takenAfter += e.a || 0; takenHits++;
+      }
+    }
+    if (!firstCast) continue;
+    const resBeforeResume = (resEvents.get(ev.guid) || []).some((r) => r.t >= ev.t && r.t <= firstCast.t)
+      || (resApplies.get(ev.guid) || []).some((r) => r.t >= ev.t && r.t <= firstCast.t)
+      || (resIntervals.get(ev.guid) || []).some((r) => r.start <= ev.t && ev.t < r.end);
+    if (resBeforeResume) { ev.resurrected = true; continue; }
+    ev.kind = 'feign';
+    ev.evidence = {
+      rule: 'hunter_resumed_without_resurrection',
+      className: inf.className, classConfidence: inf.confidence, classScore: inf.score,
+      activeAfterMs: Math.round(firstCast.t - ev.t),
+      resumedAt: firstCast.t, resumedSpell: firstCast.n || '未知技能',
+      postDeathCasts: casts,
+      postDeathTakenTotal: Math.round(takenAfter), postDeathTakenHits: takenHits,
+      resurrectionObserved: false,
+    };
+  }
+
+  const byId = new Map(rawDeaths.map((ev) => [ev.id, ev]));
+  for (const seg of model.segments) {
+    for (const p of seg.players.values()) { p.deaths = 0; p.feignDeaths = 0; }
+    const byDeathId = new Map();
+    for (const d of seg.deaths) {
+      const ev = byId.get(d.id);
+      d.kind = ev && ev.kind === 'feign' ? 'feign' : 'death';
+      d.evidence = ev && d.kind === 'feign' ? ev.evidence : null;
+      if (ev && ev.resurrected) d.resurrected = true;
+      byDeathId.set(d.id, d);
+      const p = seg.players.get(d.guid);
+      if (!p) continue;
+      if (d.kind === 'feign') p.feignDeaths += 1; else { p.deaths += 1; touch(p, d.t); }
+    }
+    for (const e of seg.keyEvents) {
+      if (e.type !== 'death') continue;
+      const d = byDeathId.get(e.deathId);
+      if (d && d.kind === 'feign') { e.type = 'feign'; e.spell = '假死'; e.kind = 'feign'; }
+      else if (d && d.resurrected) e.resurrected = true;
+    }
+  }
+}
+
 /* ----------------------------- 结果构建 ----------------------------- */
 
 function clock(ms) {
@@ -655,7 +820,7 @@ function mkMeter(p, durationSec, isEncounter, metric) {
     damage: Math.round(p.damage), heal: Math.round(p.heal), overheal: Math.round(p.healOver),
     taken: Math.round(p.taken), takenAbsorbed: Math.round(p.takenAbsorbed || 0),
     absorbed: Math.round(p.absorbed || 0),
-    deaths: p.deaths, interrupts: p.interrupts, dispels: p.dispels,
+    deaths: p.deaths, feignDeaths: p.feignDeaths || 0, interrupts: p.interrupts, dispels: p.dispels,
     casts: p.casts,
     dps: Math.round(p.damage / denom),
     hps: Math.round(p.heal / denom),
@@ -683,7 +848,8 @@ export function getSegMeta(model) {
     start: s.start, end: s.end, startClock: clock(s.start), endClock: clock(s.end),
     durationSec: Math.round((s.durationMs ?? 0) / 100) / 10,
     groupSize: s.groupSize, difficulty: s.difficulty, instanceId: s.instanceId,
-    deaths: s.deaths.length,
+    deaths: s.deaths.filter((d) => d.kind !== 'feign').length,
+    feignDeaths: s.deaths.filter((d) => d.kind === 'feign').length,
   }));
 }
 
@@ -742,7 +908,7 @@ function buildTimeline(seg) {
   const totalOf = (arr) => Math.round(arr.reduce((a, b) => a + b, 0));
   const totals = { damage: totalOf(damage), heal: totalOf(heal), taken: totalOf(taken) };
   const start = seg.start ?? 0;
-  const deaths = seg.deaths.slice().sort((a, b) => a.t - b.t).map((d) => ({
+  const deaths = seg.deaths.filter((d) => d.kind !== 'feign').slice().sort((a, b) => a.t - b.t).map((d) => ({
     guid: d.guid, name: d.name, relSec: Math.round(((d.t - start) / 1000) * 100) / 100,
   }));
   return { bucketSec, durationSec, damage: roundArr(damage), heal: roundArr(heal), taken: roundArr(taken), totals, deaths };
@@ -762,10 +928,11 @@ function ensureWindowPlayer(map, model, seg, guid) {
 function aggregateWindow(model, seg, win) {
   const players = new Map();
   const deaths = [];
+  const feigns = [];
   const start = seg.start ?? 0;
   const raw = (model.segments[0] && model.segments[0].rawEvents) || [];
   const deathByKey = new Map();
-  for (const d of seg.deaths) deathByKey.set(Math.round(d.t) + '|' + d.guid, d);
+  for (const d of seg.deaths) deathByKey.set(d.id !== undefined ? d.id : Math.round(d.t) + '|' + d.guid, d);
   const getP = (guid) => ensureWindowPlayer(players, model, seg, guid);
   // 窗口事件按半开区间 [fromMs, toMs) 归属；只有右端抵达战斗段末尾时才包含末尾事件。
   // 这样相邻选区不会在边界上重复计数，连续选区可以加回整场。
@@ -806,6 +973,7 @@ function aggregateWindow(model, seg, win) {
         p.damageOverkill += ev.o || 0;
         touch(p, ev.t);
         addAbility(p.dmgAb, ev.id, ev.n, ev.a, { crit: !!ev.c });
+        addTarget(p.dmgTargets, ev.tgid || ev.tname, ev.tname, ev.a);
       }
       if (ev.dst) {
         const tp = getP(ev.dst);
@@ -820,6 +988,7 @@ function aggregateWindow(model, seg, win) {
       if (ev.c) p.healCrits += 1;
       touch(p, ev.t);
       addAbility(p.healAb, ev.id, ev.n, ev.a, { crit: !!ev.c, over: ev.o });
+      addTarget(p.healTargets, ev.tgid || ev.tname, ev.tname, ev.a);
     } else if (ev.k === EV_ABSORB) {
       // 同一事件的 absorbed 同时是吸收者的有效治疗、受护盾保护者的承伤（WCL 两边都计）。
       if (ev.src) {
@@ -827,6 +996,7 @@ function aggregateWindow(model, seg, win) {
         p.heal += ev.a; p.healRaw += ev.a; p.absorbed += ev.a; p.healHits += 1;
         touch(p, ev.t);
         addAbility(p.healAb, ev.id, ev.n, ev.a, null);
+        addTarget(p.healTargets, ev.tgid || ev.tname, ev.tname, ev.a);
       }
       if (ev.dst) {
         const tp = getP(ev.dst);
@@ -848,9 +1018,13 @@ function aggregateWindow(model, seg, win) {
       p.dispelAb.set(ev.n || '未知效果', (p.dispelAb.get(ev.n || '未知效果') || 0) + 1);
     } else if (ev.k === EV_DEATH) {
       const p = getP(ev.guid);
-      p.deaths += 1; touch(p, ev.t);
-      const orig = deathByKey.get(Math.round(ev.t) + '|' + ev.guid);
-      deaths.push({ t: ev.t, guid: ev.guid, name: p.name, recap: orig ? orig.recap : null });
+      const orig = deathByKey.get(ev.id !== undefined ? ev.id : Math.round(ev.t) + '|' + ev.guid);
+      const rec = {
+        t: ev.t, guid: ev.guid, name: p.name, recap: orig ? orig.recap : null,
+        kind: orig && orig.kind === 'feign' ? 'feign' : 'death', evidence: orig && orig.kind === 'feign' ? orig.evidence || null : null,
+      };
+      if (rec.kind === 'feign') { p.feignDeaths += 1; feigns.push(rec); }
+      else { p.deaths += 1; touch(p, ev.t); deaths.push(rec); }
     }
   }
   // 收尾：截至窗口右边界仍生效的光环，只累计窗口内的部分。
@@ -867,7 +1041,7 @@ function aggregateWindow(model, seg, win) {
     if (g && g.name) p.name = g.name;
   }
   deaths.sort((a, b) => a.t - b.t);
-  return { players, deaths };
+  return { players, deaths, feigns };
 }
 
 export function buildSummary(model, segId = 0, metric = 'damage', top = 12, fromSec, toSec) {
@@ -876,15 +1050,18 @@ export function buildSummary(model, segId = 0, metric = 'damage', top = 12, from
   const win = resolveWindow(seg, fromSec, toSec);
   let players;
   let rawDeaths;
+  let rawFeigns;
   let durationSec;
   if (win) {
     const agg = aggregateWindow(model, seg, win);
     players = [...agg.players.values()].filter((p) => p.damage > 0 || p.heal > 0 || p.taken > 0 || p.deaths > 0 || p.casts > 0 || p.interrupts > 0 || p.dispels > 0);
     rawDeaths = agg.deaths;
+    rawFeigns = agg.feigns;
     durationSec = win.durationSec;
   } else {
     players = [...seg.players.values()].filter((p) => p.damage > 0 || p.heal > 0 || p.taken > 0 || p.deaths > 0 || p.casts > 0);
-    rawDeaths = seg.deaths.slice().sort((a, b) => a.t - b.t);
+    rawDeaths = seg.deaths.filter((d) => d.kind !== 'feign').slice().sort((a, b) => a.t - b.t);
+    rawFeigns = seg.deaths.filter((d) => d.kind === 'feign').slice().sort((a, b) => a.t - b.t);
     durationSec = (seg.durationMs ?? 0) / 1000;
   }
   // 时间窗内 DPS/HPS/DTPS 一律以选区时长为分母（WCL 口径）；整场遭遇战沿用战斗时长，全部记录沿用活跃时长。
@@ -893,12 +1070,12 @@ export function buildSummary(model, segId = 0, metric = 'damage', top = 12, from
   else if (metric === 'taken') rows.sort((a, b) => b.taken - a.taken);
   else rows.sort((a, b) => b.damage - a.damage || b.dps - a.dps);
 
-  const sum = { damage: 0, heal: 0, overheal: 0, taken: 0, absorbed: 0, takenAbsorbed: 0, deaths: 0 };
+  const sum = { damage: 0, heal: 0, overheal: 0, taken: 0, absorbed: 0, takenAbsorbed: 0, deaths: 0, feignDeaths: 0 };
   const dmgAb = new Map(); const healAb = new Map(); const takenAb = new Map();
   // 承伤技能 -> 吃伤玩家明细。键与 abilities.taken[].key 一致，hits 为实际命中次数（不含被完全吸收的命中）。
   const takenByAbility = new Map();
   for (const p of players) {
-    sum.damage += p.damage; sum.heal += p.heal; sum.overheal += p.healOver; sum.taken += p.taken; sum.deaths += p.deaths;
+    sum.damage += p.damage; sum.heal += p.heal; sum.overheal += p.healOver; sum.taken += p.taken; sum.deaths += p.deaths; sum.feignDeaths += p.feignDeaths || 0;
     sum.absorbed += p.absorbed || 0; sum.takenAbsorbed += p.takenAbsorbed || 0;
     for (const [k, a] of p.dmgAb) mergeAbility(dmgAb, k, a);
     for (const [k, a] of p.healAb) mergeAbility(healAb, k, a);
@@ -935,6 +1112,16 @@ export function buildSummary(model, segId = 0, metric = 'damage', top = 12, from
   // 展示用：关键事件按时间排序，最多 800 条
   keyEvents.sort((a, b) => a.t - b.t);
 
+  const publicDeath = (d) => ({
+    id: d.id, t: d.t, guid: d.guid, name: d.name, kind: d.kind || 'death',
+    evidence: d.kind === 'feign' ? d.evidence || null : undefined,
+    rel: Math.round(((d.t - segStart) / 1000) * 10) / 10, clock: clock(d.t),
+    kb: d.recap && d.recap.killingBlow ? {
+      spell: d.recap.killingBlow.spell, amount: Math.round(d.recap.killingBlow.amount || 0),
+      crit: !!d.recap.killingBlow.crit, srcName: d.recap.killingBlow.srcName || '',
+      rel: Math.round(((d.recap.killingBlow.t - d.t) / 1000) * 100) / 100,
+    } : null,
+  });
   return {
     ok: true,
     file: model.file, fileName: model.fileName, size: model.size, mtimeMs: model.mtimeMs,
@@ -950,17 +1137,10 @@ export function buildSummary(model, segId = 0, metric = 'damage', top = 12, from
     totals: { ...sum, totalDamage: Math.round(sum.damage), totalHeal: Math.round(sum.heal), totalTaken: Math.round(sum.taken) },
     abilities: { damage: fullAb(dmgAb), heal: fullAb(healAb), taken: takenTop },
     takenBreakdown,
-    deaths: rawDeaths.map((d) => ({
-      t: d.t, guid: d.guid, name: d.name,
-      rel: Math.round(((d.t - segStart) / 1000) * 10) / 10, clock: clock(d.t),
-      kb: d.recap && d.recap.killingBlow ? {
-        spell: d.recap.killingBlow.spell, amount: Math.round(d.recap.killingBlow.amount || 0),
-        crit: !!d.recap.killingBlow.crit, srcName: d.recap.killingBlow.srcName || '',
-        rel: Math.round(((d.recap.killingBlow.t - d.t) / 1000) * 100) / 100,
-      } : null,
-    })),
+    deaths: rawDeaths.map(publicDeath),
+    feigns: rawFeigns.map(publicDeath),
     events: keyEvents.slice(0, 800),
-    keys: { damage: keyEvents.length, deaths: rawDeaths.length },
+    keys: { damage: keyEvents.length, deaths: rawDeaths.length, feigns: rawFeigns.length },
   };
 }
 
@@ -1016,6 +1196,32 @@ function buildWindowSeries(model, seg, guid, win, bucketSec) {
   };
 }
 
+// 同名目标合并显示（例如多只同名小怪），数值与占比按整场/窗口内已核定的有效量计算。
+function targetShares(map, ownerTotal) {
+  const byName = new Map();
+  for (const t of map.values()) {
+    if (!(t.total > 0)) continue;
+    const name = t.name || t.guid || '未知目标';
+    let row = byName.get(name);
+    if (!row) {
+      row = { name, total: 0, hits: 0 };
+      byName.set(name, row);
+    }
+    row.total += t.total;
+    row.hits += t.hits;
+  }
+  const sum = [...byName.values()].reduce((s, r) => s + r.total, 0);
+  const denom = ownerTotal > 0 ? ownerTotal : sum;
+  return [...byName.values()]
+    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name))
+    .map((r) => ({
+      name: r.name,
+      total: Math.round(r.total),
+      hits: r.hits,
+      pct: denom > 0 ? Math.round((r.total / denom) * 1000) / 10 : 0,
+    }));
+}
+
 export function buildPlayer(model, segId, guid, metric = 'damage', fromSec, toSec) {
   const seg = model.segments[segId];
   if (!seg) throw new Error('不存在的战斗段: ' + segId);
@@ -1042,12 +1248,16 @@ export function buildPlayer(model, segId, guid, metric = 'damage', fromSec, toSe
   const heal = sortedAbilityList(p.healAb, p.heal);
   const taken = sortedAbilityList(p.takenAb, p.taken);
   const casts = [...p.castAb.values()].map((a) => ({ id: a.id, name: a.name, casts: a.hits })).sort((a, b) => b.casts - a.casts);
+  const targets = {
+    damage: targetShares(p.dmgTargets, p.damage),
+    heal: targetShares(p.healTargets, p.heal),
+  };
   const auras = [...p.auras.values()].map((a) => ({
     spellId: a.spellId, name: a.name, type: a.type, apps: a.apps,
     uptimeSec: Math.round((a.uptime / 1000) * 10) / 10,
     pct: durationSec > 0 ? Math.min(100, Math.round((a.uptime / (durationSec * 1000)) * 1000) / 10) : 0,
   })).filter((a) => a.pct > 0).sort((a, b) => b.pct - a.pct).slice(0, 80);
-  const events = seg.keyEvents.filter((e) => (!win || (e.t >= win.fromMs && e.t <= win.toMs)) && (e.srcGuid === guid || e.dstGuid === guid || e.type === 'death'))
+  const events = seg.keyEvents.filter((e) => (!win || (e.t >= win.fromMs && e.t <= win.toMs)) && (e.srcGuid === guid || e.dstGuid === guid || e.type === 'death' || e.type === 'feign'))
     .map((e) => ({ ...e, rel: Math.max(0, Math.round(((e.t - segStart) / 1000) * 10) / 10), clock: clock(e.t) }))
     .sort((a, b) => a.t - b.t).slice(0, 300);
   // 图表：按战斗时长自动选桶大小，最多约 1000 个点
@@ -1066,7 +1276,7 @@ export function buildPlayer(model, segId, guid, metric = 'damage', fromSec, toSe
       damage: Math.round(p.damage), heal: Math.round(p.heal), overheal: Math.round(p.healOver), taken: Math.round(p.taken),
       absorbed: Math.round(p.absorbed || 0), takenAbsorbed: Math.round(p.takenAbsorbed || 0),
     },
-    damage: dmg, heal, taken, casts, auras, events, series,
+    damage: dmg, heal, taken, targets, casts, auras, events, series,
     interruptAb: [...p.interruptAb.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
     dispelAb: [...p.dispelAb.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
     damageCritPct: p.damageHits ? Math.round((p.damageCrits / p.damageHits) * 1000) / 10 : 0,
@@ -1076,13 +1286,19 @@ export function buildPlayer(model, segId, guid, metric = 'damage', fromSec, toSe
   };
 }
 
-/** 单个阵亡的回放：死亡前 15 秒的承伤 / 受疗 / 施法时间线。index 在有 guid 时按该玩家的阵亡次序计数。 */
-export function buildDeath(model, segId, index = 0, guid = null) {
+/**
+ * 倒地回放：倒地前 15 秒的承伤 / 受疗 / 施法时间线。
+ * kind='death'（默认）只认真实阵亡；'feign' 只看识别出的猎人假死；'all' 混合两种，按时间排序。
+ * index 按筛选后的列表计数；有 guid 时再限定为该玩家的记录。
+ */
+export function buildDeath(model, segId, index = 0, guid = null, kind = 'death') {
   const seg = model.segments[segId];
   if (!seg) throw new Error('不存在的战斗段: ' + segId);
-  let list = seg.deaths.slice().sort((a, b) => a.t - b.t);
+  if (!['death', 'feign', 'all'].includes(kind)) throw new Error('kind 只能是 death / feign / all');
+  let list = seg.deaths.filter((d) => kind === 'all' || (d.kind || 'death') === kind).slice().sort((a, b) => a.t - b.t || a.id - b.id);
   if (guid) list = list.filter((d) => d.guid === guid);
-  if (!list.length) throw new Error(guid ? '该战斗段中这名玩家没有阵亡' : '该战斗段中没有阵亡记录');
+  const noun = kind === 'feign' ? '假死记录' : kind === 'all' ? '倒地记录' : '真实阵亡记录';
+  if (!list.length) throw new Error(guid ? '该战斗段中这名玩家没有' + noun : '该战斗段中没有' + noun);
   const i = Math.max(0, Math.min(list.length - 1, Number.isInteger(index) ? index : 0));
   const d = list[i];
   const r = d.recap || { windowMs: DEATH_WINDOW_MS, fromT: d.t, toT: d.t, actualMs: 0, killingBlow: null, lastHeal: null, taken: { total: 0, hits: 0, abilities: [] }, healing: { total: 0, hits: 0, overheal: 0, abilities: [] }, casts: [], timeline: [] };
@@ -1091,8 +1307,15 @@ export function buildDeath(model, segId, index = 0, guid = null) {
   return {
     ok: true, file: model.file, fileName: model.fileName,
     seg: { ...getSegMeta(model)[segId] },
-    index: i, total: list.length, scope: guid ? 'player' : 'segment',
-    death: { t: d.t, guid: d.guid, name: d.name, rel: Math.round(((d.t - (seg.start ?? d.t)) / 1000) * 10) / 10, clock: clock(d.t) },
+    index: i, total: list.length, scope: guid ? 'player' : 'segment', kind: d.kind || 'death',
+    counts: { deaths: seg.deaths.filter((x) => x.kind !== 'feign').length, feignDeaths: seg.deaths.filter((x) => x.kind === 'feign').length },
+    death: {
+      t: d.t, guid: d.guid, name: d.name, rel: Math.round(((d.t - (seg.start ?? d.t)) / 1000) * 10) / 10, clock: clock(d.t),
+      kind: d.kind || 'death',
+      // 工具返回值必须是可无损 JSON 序列化的对象：不适用的字段应省略，不能留 undefined。
+      ...(d.kind === 'feign' ? { evidence: d.evidence || null } : {}),
+      ...(d.resurrected ? { resurrected: true } : {}),
+    },
     recap: {
       windowSec: Math.round((r.windowMs || DEATH_WINDOW_MS) / 100) / 10,
       actualSec: Math.round((r.actualMs || 0) / 100) / 10,

@@ -79,12 +79,202 @@ window.__ModuleLoader__.load({
         });
       });
     }
+    function apiPost(path, body) {
+      return fetch(API + path, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify(body || {})
+      }).then(function (r) {
+        return r.text().then(function (txt) {
+          var data;
+          try { data = JSON.parse(txt); } catch (e) { throw new Error(r.ok ? '响应不是有效的 JSON' : ('HTTP ' + r.status + '：' + txt.slice(0, 120))); }
+          if (!r.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + r.status));
+          return data;
+        });
+      });
+    }
 
     function readStored(key, fallback) {
       try { var v = window.localStorage.getItem(key); return v === null ? fallback : v; } catch (e) { return fallback; }
     }
     function writeStored(key, value) {
       try { if (value === '' || value === null || value === undefined) window.localStorage.removeItem(key); else window.localStorage.setItem(key, value); } catch (e) { /* ignore */ }
+    }
+
+    /* ----------------------- 技能图标与悬停说明 ----------------------- */
+    // 技能元数据按需从服务端 /spell-meta 批量取（含图标 data URI），客户端只缓存已看过的技能；
+    // 服务端一并发回图标，离线/内网也不依赖外部图片 CDN。
+
+    var SPELL_META = {};        // id -> meta | null（null = 已查询但技能库没有）
+    var SPELL_INFLIGHT = {};
+    var SPELL_WANT = {};
+    var SPELL_TIMER = null;
+    var SPELL_LISTENERS = [];
+
+    function spellChanged() {
+      var ls = SPELL_LISTENERS.slice();
+      for (var i = 0; i < ls.length; i++) { try { ls[i](); } catch (e) { /* ignore */ } }
+    }
+    function spellMetaKnown(sid) { return Object.prototype.hasOwnProperty.call(SPELL_META, sid); }
+    function wantSpellMeta(ids) {
+      if (!ids || !ids.length) return;
+      var added = false;
+      for (var i = 0; i < ids.length; i++) {
+        var sid = ids[i] === null || ids[i] === undefined ? '' : String(ids[i]);
+        if (!/^\d+$/.test(sid)) continue;
+        if (spellMetaKnown(sid) || SPELL_INFLIGHT[sid] || SPELL_WANT[sid]) continue;
+        SPELL_WANT[sid] = true; added = true;
+      }
+      if (added && !SPELL_TIMER) SPELL_TIMER = setTimeout(function () { SPELL_TIMER = null; flushSpellMeta(); }, 0);
+    }
+    function flushSpellMeta() {
+      var batch = Object.keys(SPELL_WANT).slice(0, 120);
+      if (!batch.length) return;
+      for (var i = 0; i < batch.length; i++) { delete SPELL_WANT[batch[i]]; SPELL_INFLIGHT[batch[i]] = true; }
+      apiFetch('/spell-meta', { ids: batch.join(',') }).then(function (data) {
+        var got = (data && data.spells) || {};
+        for (var i = 0; i < batch.length; i++) { SPELL_META[batch[i]] = got[batch[i]] || null; delete SPELL_INFLIGHT[batch[i]]; }
+      }).catch(function () {
+        for (var i = 0; i < batch.length; i++) { if (!spellMetaKnown(batch[i])) SPELL_META[batch[i]] = null; delete SPELL_INFLIGHT[batch[i]]; }
+      }).then(function () {
+        spellChanged();
+        if (Object.keys(SPELL_WANT).length && !SPELL_TIMER) SPELL_TIMER = setTimeout(function () { SPELL_TIMER = null; flushSpellMeta(); }, 0);
+      });
+    }
+    function useSpellMeta(sid) {
+      var st = useState(0); var bump = st[1];
+      useEffect(function () {
+        var alive = true;
+        var on = function () { if (alive) bump(function (x) { return x + 1; }); };
+        SPELL_LISTENERS.push(on);
+        if (sid && !spellMetaKnown(sid)) wantSpellMeta([sid]);
+        return function () { alive = false; var i = SPELL_LISTENERS.indexOf(on); if (i >= 0) SPELL_LISTENERS.splice(i, 1); };
+      }, [sid]);
+      return sid && spellMetaKnown(sid) ? SPELL_META[sid] : undefined;
+    }
+
+    var SPELL_TIP = null;
+    var SPELL_TIP_LISTENERS = [];
+    var TIP_HIDE_T = null, TIP_SHOW_T = null;
+    function setSpellTip(p) {
+      SPELL_TIP = p;
+      var ls = SPELL_TIP_LISTENERS.slice();
+      for (var i = 0; i < ls.length; i++) { try { ls[i](); } catch (e) { /* ignore */ } }
+    }
+    function openSpellTip(id, name, stats, hint, rect, immediate) {
+      if (TIP_SHOW_T) { clearTimeout(TIP_SHOW_T); TIP_SHOW_T = null; }
+      if (TIP_HIDE_T) { clearTimeout(TIP_HIDE_T); TIP_HIDE_T = null; }
+      var payload = { id: id === null || id === undefined ? '' : String(id), name: name || '', stats: stats || null, hint: hint || '', rect: rect || null };
+      if (immediate) { setSpellTip(payload); return; }
+      TIP_SHOW_T = setTimeout(function () { TIP_SHOW_T = null; setSpellTip(payload); }, 140);
+    }
+    function closeSpellTip() {
+      if (TIP_SHOW_T) { clearTimeout(TIP_SHOW_T); TIP_SHOW_T = null; }
+      if (SPELL_TIP) setSpellTip(null);
+    }
+
+    function SpellInline(props) {
+      var sid = props.id === null || props.id === undefined ? '' : String(props.id);
+      var meta = useSpellMeta(sid);
+      var name = (meta && meta.n) || props.name || '';
+      var focusable = !props.noFocus;
+      function show(ev) {
+        openSpellTip(sid, name, props.stats, props.hint, ev.currentTarget.getBoundingClientRect(), false);
+      }
+      function showFocus(ev) {
+        openSpellTip(sid, name, props.stats, props.hint, ev.currentTarget.getBoundingClientRect(), true);
+      }
+      return h('span', {
+        className: 'wl-spell' + (props.className ? ' ' + props.className : ''),
+        tabIndex: focusable ? 0 : undefined,
+        'aria-label': name + (props.hint ? '，' + props.hint : ''),
+        onMouseEnter: show, onMouseLeave: closeSpellTip, onFocus: showFocus, onBlur: closeSpellTip
+      },
+        meta && meta.icon ? h('img', { className: 'wl-spellIcon', src: meta.icon, alt: '', draggable: false, loading: 'lazy' })
+          : h('span', { className: 'wl-spellIcon is-empty', 'aria-hidden': 'true' }, '?'),
+        h('span', { className: 'wl-spellName' }, name)
+      );
+    }
+
+    function SpellTipLayer() {
+      var st = useState(SPELL_TIP); var tip = st[0], setTip = st[1];
+      var ref = useRef(null);
+      var meta = useSpellMeta(tip ? tip.id : '');
+      useEffect(function () {
+        var on = function () { setTip(SPELL_TIP); };
+        SPELL_TIP_LISTENERS.push(on);
+        return function () { var i = SPELL_TIP_LISTENERS.indexOf(on); if (i >= 0) SPELL_TIP_LISTENERS.splice(i, 1); };
+      }, []);
+      useEffect(function () {
+        function hide() { closeSpellTip(); }
+        function onKey(e) { if (e.key === 'Escape') closeSpellTip(); }
+        window.addEventListener('scroll', hide, true);
+        window.addEventListener('resize', hide);
+        window.addEventListener('keydown', onKey);
+        window.addEventListener('pointerdown', hide, true);
+        return function () {
+          window.removeEventListener('scroll', hide, true);
+          window.removeEventListener('resize', hide);
+          window.removeEventListener('keydown', onKey);
+          window.removeEventListener('pointerdown', hide, true);
+        };
+      }, []);
+      useEffect(function () {
+        if (!tip || !ref.current) return;
+        var el = ref.current; var rect = tip.rect;
+        var panel = el.getBoundingClientRect();
+        var vw = window.innerWidth || 1280, vh = window.innerHeight || 720, gap = 12, pad = 8;
+        var left = rect ? rect.right + gap : pad;
+        if (rect && left + panel.width > vw - pad) left = rect.left - gap - panel.width;
+        if (left < pad) left = pad;
+        if (left + panel.width > vw - pad) left = Math.max(pad, vw - pad - panel.width);
+        var top = rect ? rect.top + rect.height / 2 - panel.height / 2 : pad;
+        if (top < pad) top = pad;
+        if (top + panel.height > vh - pad) top = Math.max(pad, vh - pad - panel.height);
+        el.style.left = Math.round(left) + 'px';
+        el.style.top = Math.round(top) + 'px';
+        el.style.visibility = 'visible';
+      }, [tip, meta]);
+
+      if (!tip) return null;
+      var m = meta || null;
+      var title = (m && m.n) || tip.name || '';
+      var en = (m && m.e) || '';
+      var rank = (m && m.r) || '';
+      var desc = (m && m.d) || '';
+      var aura = (m && m.a) || '';
+      var headers = (m && m.h) || [];
+      var facts = [];
+      if (m) {
+        if (m.lvl) facts.push(['等级', String(m.lvl)]);
+        if (m.cls) facts.push(['职业', m.cls]);
+        if (num(m.dur) > 0) facts.push(['持续', (num(m.dur) / 1000) + ' 秒']);
+      }
+      var note = null;
+      if (meta === undefined && tip.id) note = h('div', { className: 'wl-tipNote' }, '正在读取技能说明…');
+      else if (meta === null && tip.id) note = h('div', { className: 'wl-tipNote' }, '技能库暂无这条技能的说明（可能是物品、种族技能或脚本技能）。');
+      return h('div', { ref: ref, className: 'wl-spellTip', role: 'tooltip', style: { left: 0, top: 0, visibility: 'hidden' } },
+        h('div', { className: 'wl-tipHead' },
+          m && m.icon ? h('img', { className: 'wl-tipIcon', src: m.icon, alt: '', width: 46, height: 46, draggable: false })
+            : h('span', { className: 'wl-tipIcon is-empty' }, '?'),
+          h('div', { className: 'wl-tipTitles' },
+            h('div', { className: 'wl-tipName' }, title || '未知技能', rank ? h('span', { className: 'wl-tipRank' }, rank) : null),
+            en && en !== title ? h('div', { className: 'wl-tipEn' }, en) : null,
+            facts.length || headers.length ? h('div', { className: 'wl-tipFacts' },
+              facts.map(function (f) { return h('span', { key: f[0] }, f[0] + ' ' + f[1]); }),
+              headers.map(function (x, i) { return h('span', { key: 'h' + i, className: 'wl-tipFactH' }, (x || []).join(' · ')); })
+            ) : null
+          )
+        ),
+        desc ? h('div', { className: 'wl-tipDesc' }, desc) : null,
+        aura ? h('div', { className: 'wl-tipAura' }, h('b', null, '光环/持续效果 '), aura) : null,
+        note,
+        tip.stats && tip.stats.length ? h('div', { className: 'wl-tipStats' }, tip.stats.map(function (s, i) {
+          return h('div', { key: i, className: 'wl-tipStat' }, h('span', null, s[0]), h('b', null, String(s[1])));
+        })) : null,
+        tip.hint ? h('div', { className: 'wl-tipHint' }, tip.hint) : null,
+        m ? h('div', { className: 'wl-tipFoot' }, m.z ? '说明来自无限服中文数据库 wowdb.cn · 数值与效果以游戏内实际为准' : (m.mt ? '说明由英文原文机器翻译，仅供参考 · 数值与效果以游戏内实际为准' : '说明来自 WowSims 无限服技能库（英文原文）· 数值与效果以游戏内实际为准')) : null
+      );
     }
 
     /* ------------------------------ 样式 ------------------------------ */
@@ -284,11 +474,15 @@ window.__ModuleLoader__.load({
       '.wl-auraTrack{grid-column:1 / -1;height:4px;border-radius:2px;background:var(--wl-l1);overflow:hidden;}',
       '.wl-auraFill{height:100%;border-radius:2px;background:#3f9e7a;}',
       '.wl-auraFill.is-debuff{background:#d2554f;}',
-      '.wl-pEvents{display:flex;flex-direction:column;gap:4px;font-size:11.5px;}',
-      '.wl-pEvent{display:flex;gap:7px;align-items:flex-start;padding:3px 0;border-bottom:1px dashed var(--wl-border);}',
-      '.wl-pEvent:last-child{border-bottom:0;}',
-      '.wl-pEventT{flex:0 0 42px;color:var(--wl-sub);font-variant-numeric:tabular-nums;font-size:10.5px;padding-top:1px;}',
-      '.wl-pEventX{flex:1;min-width:0;word-break:break-word;}',
+      '.wl-targetBlock{margin-top:2px;}',
+      '.wl-tgtList{display:flex;flex-direction:column;gap:8px;margin-top:2px;}',
+      '.wl-tgtRow{display:flex;flex-direction:column;gap:4px;min-width:0;font-size:11.5px;}',
+      '.wl-tgtTop{display:flex;align-items:baseline;gap:7px;min-width:0;}',
+      '.wl-tgtName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.wl-tgtPct{font-weight:700;font-variant-numeric:tabular-nums;color:var(--wl-text);}',
+      '.wl-tgtVal{min-width:44px;text-align:right;color:var(--wl-sub);font-variant-numeric:tabular-nums;}',
+      '.wl-tgtTrack{height:8px;border-radius:4px;background:var(--wl-l1);overflow:hidden;}',
+      '.wl-tgtFill{height:100%;border-radius:4px;min-width:2px;transition:width .25s ease;}',
       '.wl-err{margin:12px 0;border:1px solid rgba(229,72,77,.35);background:rgba(229,72,77,.08);border-radius:11px;padding:12px 14px;color:var(--wl-error);font-size:12.5px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;}',
       '.wl-errBox{margin:40px auto;max-width:560px;text-align:center;}',
       '.wl-emptyBig{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;padding:56px 22px;border:1px dashed var(--wl-border2);border-radius:14px;color:var(--wl-sub);margin-top:24px;}',
@@ -313,11 +507,19 @@ window.__ModuleLoader__.load({
       '.wl-drDeath{appearance:none;display:flex;align-items:center;gap:6px;border:1px solid var(--wl-border);border-radius:8px;background:var(--wl-bg);color:var(--wl-text);font:inherit;font-size:11.5px;padding:4px 8px;cursor:pointer;white-space:nowrap;line-height:1.4;}',
       '.wl-drDeath:hover{border-color:var(--wl-border2);}',
       '.wl-drDeath.is-on{border-color:rgba(210,85,79,.55);background:rgba(210,85,79,.09);font-weight:650;}',
+      '.wl-drDeath.is-feign{border-style:dashed;}',
+      '.wl-drDeath.is-feign .wl-drDeathDot{background:var(--wl-gold);}',
+      '.wl-drDeath.is-feign.is-on{border-color:rgba(201,162,75,.65);background:var(--wl-gold-soft);}',
+      '.wl-drFeignTag{font-size:9.5px;font-weight:700;color:var(--wl-gold);border:1px solid rgba(201,162,75,.45);border-radius:4px;padding:0 4px;line-height:1.5;}',
+      '.wl-badge.is-feign{color:var(--wl-gold);border-color:rgba(201,162,75,.45);background:var(--wl-gold-soft);}',
       '.wl-drDeathDot{width:6px;height:6px;border-radius:50%;background:var(--wl-red);flex:0 0 auto;}',
       '.wl-drDeathT{color:var(--wl-sub);font-variant-numeric:tabular-nums;font-size:10.5px;}',
       '.wl-drKB{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px solid rgba(210,85,79,.3);background:rgba(210,85,79,.07);border-radius:10px;padding:8px 11px;margin-bottom:9px;font-size:12.5px;}',
       '.wl-drKBTag{font-size:10px;font-weight:750;letter-spacing:.5px;padding:2px 6px;border-radius:4px;background:var(--wl-red);color:#fff;}',
       '.wl-drKBTag.is-heal{background:var(--wl-green);}',
+      '.wl-drFeignBox{border-color:rgba(201,162,75,.42);background:var(--wl-gold-soft);}',
+      '.wl-drFeignBox .wl-drKBTag{background:var(--wl-gold);color:#241c0c;}',
+      '.wl-drFeignBox .wl-drKBAmount{color:var(--wl-gold);}',
       '.wl-drKBAmount{margin-left:auto;font-weight:750;font-size:15px;color:var(--wl-red);font-variant-numeric:tabular-nums;}',
       '.wl-drKBAmount.is-heal{color:var(--wl-green);}',
       '.wl-drKBSub{font-size:11px;color:var(--wl-sub);}',
@@ -353,6 +555,8 @@ window.__ModuleLoader__.load({
       '.wl-drEvAmt.is-damage{color:var(--wl-red);}',
       '.wl-drDeathMark{display:flex;align-items:center;gap:8px;padding:2px 2px 6px;font-size:11.5px;font-weight:650;color:var(--wl-red);}',
       '.wl-drDeathMark:before,.wl-drDeathMark:after{content:"";height:1px;flex:1;background:rgba(210,85,79,.35);}',
+      '.wl-drDeathMark.is-feign{color:var(--wl-gold);}',
+      '.wl-drDeathMark.is-feign:before,.wl-drDeathMark.is-feign:after{background:rgba(201,162,75,.38);}',
       '.wl-drCols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:10px;}',
       '.wl-drSub{font-size:11px;font-weight:700;color:var(--wl-sub);letter-spacing:.4px;margin:0 0 5px;display:flex;align-items:center;justify-content:space-between;gap:8px;}',
       '.wl-drAbList{display:flex;flex-direction:column;gap:5px;}',
@@ -628,7 +832,57 @@ window.__ModuleLoader__.load({
       '@container (max-width:1050px){.wl-grid{grid-template-columns:minmax(0,1fr);}.wl-panel{position:static;}.wl-pBody{max-height:none;}.wl-abRow{grid-template-columns:22px minmax(90px,1.3fr) minmax(90px,2fr) 78px 48px;}.wl-abHits{display:none;}.wl-stats{grid-template-columns:repeat(3,minmax(0,1fr));}.wl-abSub{margin-left:0;}.wl-abVictim{grid-template-columns:18px minmax(96px,1.6fr) minmax(52px,1fr) 72px 44px;}.wl-abVHits{display:none;}}',
       '@container (max-width:660px){.wl-stats{grid-template-columns:repeat(2,minmax(0,1fr));}.wl-drCols{grid-template-columns:minmax(0,1fr);}.wl-drStats{grid-template-columns:repeat(2,minmax(0,1fr));}.wl-abRow{grid-template-columns:20px minmax(72px,1.35fr) minmax(36px,1.3fr) 70px 40px;gap:6px;}.wl-abSub{margin-left:0;padding:8px 8px 7px;}.wl-abVictim{grid-template-columns:16px minmax(78px,1.6fr) minmax(36px,.9fr) 60px 38px;gap:6px;font-size:11px;}}',
       '@container (max-width:980px){.wl-topbar{flex-direction:column;align-items:stretch;gap:9px;}.wl-controls{width:100%;justify-content:flex-start;}.wl-select{flex:1 1 240px;max-width:100%;}.wl-brandTitle{font-size:18px;}}',
-      '@media(max-width:980px){.wl-chatScrim{display:block;position:absolute;inset:0;z-index:29;border:0;padding:0;background:rgba(15,23,42,.28);backdrop-filter:blur(2px);cursor:default;}.wl-chat{position:absolute;top:0;right:0;bottom:0;width:min(440px,100%)!important;height:100%;min-height:0;z-index:30;border-left:1px solid var(--wl-border);box-shadow:-18px 0 48px rgba(15,23,42,.18);}.wl-chatResizer{display:none;}.wl-chatBody{min-height:120px;}}'
+      '@media(max-width:980px){.wl-chatScrim{display:block;position:absolute;inset:0;z-index:29;border:0;padding:0;background:rgba(15,23,42,.28);backdrop-filter:blur(2px);cursor:default;}.wl-chat{position:absolute;top:0;right:0;bottom:0;width:min(440px,100%)!important;height:100%;min-height:0;z-index:30;border-left:1px solid var(--wl-border);box-shadow:-18px 0 48px rgba(15,23,42,.18);}.wl-chatResizer{display:none;}.wl-chatBody{min-height:120px;}}',
+      '.wl-manualToggle.is-on{border-color:rgba(201,162,75,.65);background:var(--wl-gold-soft);}',
+      '.wl-manualPanel{margin:8px 0 10px;padding:12px 14px;border:1px solid var(--wl-border);border-radius:12px;background:var(--wl-l1);display:flex;flex-direction:column;gap:9px;}',
+      '.wl-manualHead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;}',
+      '.wl-manualTitle{font-size:13px;font-weight:700;}',
+      '.wl-manualHint{font-size:11.5px;color:var(--wl-sub);line-height:1.55;margin-top:2px;}',
+      '.wl-manualClose{appearance:none;border:0;background:transparent;color:var(--wl-sub);font:inherit;font-size:12px;cursor:pointer;padding:2px 5px;border-radius:6px;white-space:nowrap;}',
+      '.wl-manualClose:hover{color:var(--wl-text);background:var(--wl-l2);}',
+      '.wl-manualForm{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}',
+      '.wl-manualInput{flex:1 1 320px;min-width:0;height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--wl-border2);background:var(--wl-bg);color:var(--wl-text);font:inherit;font-size:12px;outline:none;}',
+      '.wl-manualInput:focus{border-color:rgba(201,162,75,.7);box-shadow:0 0 0 2px rgba(201,162,75,.14);}',
+      '.wl-manualInput:disabled{opacity:.6;}',
+      '.wl-manualErr{padding:7px 9px;border-radius:8px;border:1px solid rgba(224,92,92,.4);background:rgba(224,92,92,.08);color:var(--wl-red);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}',
+      '.wl-manualList{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--wl-sub);line-height:1.8;}',
+      '.wl-manualChip{display:inline-flex;align-items:center;gap:2px;max-width:100%;padding:2px 3px 2px 8px;border:1px solid var(--wl-border);border-radius:999px;background:var(--wl-bg);color:var(--wl-text);}',
+      '.wl-manualChip.is-missing{border-color:rgba(224,92,92,.4);color:var(--wl-red);}',
+      '.wl-manualChipName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px;}',
+      '.wl-manualChip button{appearance:none;border:0;background:transparent;color:var(--wl-sub);font:inherit;font-size:11px;cursor:pointer;padding:2px 5px;border-radius:999px;}',
+      '.wl-manualChip button:hover{color:var(--wl-red);background:var(--wl-l2);}',
+      '@media(max-width:640px){.wl-manualPanel{padding:11px;}.wl-manualChipName{max-width:160px;}.wl-manualInput{flex-basis:100%;}}',
+      '.wl-spell{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;border-radius:4px;outline:none;cursor:default;}',
+      '.wl-spell:hover .wl-spellName,.wl-spell:focus-visible .wl-spellName{text-decoration:underline dotted;text-underline-offset:3px;}',
+      '.wl-spell:focus-visible{box-shadow:0 0 0 2px rgba(201,162,75,.55);}',
+      '.wl-spellIcon{width:18px;height:18px;flex:0 0 18px;border-radius:4px;border:1px solid rgba(0,0,0,.55);box-shadow:inset 0 0 0 1px rgba(0,0,0,.3);object-fit:cover;background:#14110d;display:block;}',
+      '.wl-spellIcon.is-empty{display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;line-height:1;color:var(--wl-sub,#6b7280);}',
+      '.wl-spellName{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.wl-abName .wl-spell,.wl-pAbName .wl-spell{min-width:0;flex:1 1 auto;}',
+      '.wl-abName .wl-spellIcon,.wl-pAbName .wl-spellIcon{width:16px;height:16px;flex-basis:16px;}',
+      '.wl-pAbName{display:inline-flex;min-width:0;max-width:100%;}',
+      '.wl-chip .wl-spellIcon{width:14px;height:14px;flex-basis:14px;border-radius:3px;}',
+      '.wl-chip .wl-spell{max-width:170px;gap:4px;}',
+      '.wl-drAbName .wl-spellIcon{width:15px;height:15px;flex-basis:15px;border-radius:3px;}',
+      '.wl-spellTip{position:fixed;z-index:99999;width:330px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;pointer-events:none;background:var(--wl-bg,#fbfbfc);color:var(--wl-text,#1f2329);border:1px solid var(--wl-border2,rgba(15,23,42,.18));border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.32);padding:10px 12px;font-size:12px;line-height:1.55;text-align:left;}',
+      '.wl-tipHead{display:flex;gap:10px;align-items:flex-start;}',
+      '.wl-tipIcon{width:46px;height:46px;flex:0 0 46px;border-radius:6px;border:1px solid rgba(0,0,0,.6);object-fit:cover;background:#14110d;display:block;}',
+      '.wl-tipIcon.is-empty{display:flex;align-items:center;justify-content:center;font-weight:700;font-size:18px;color:var(--wl-sub,#6b7280);}',
+      '.wl-tipTitles{min-width:0;flex:1 1 auto;}',
+      '.wl-tipName{font-size:14px;font-weight:700;color:var(--wl-gold,#c9a24b);line-height:1.35;word-break:break-word;}',
+      '.wl-tipRank{font-weight:500;font-size:11px;color:var(--wl-sub,#6b7280);margin-left:6px;}',
+      '.wl-tipEn{font-size:11px;color:var(--wl-sub,#6b7280);font-style:italic;word-break:break-word;}',
+      '.wl-tipFacts{display:flex;flex-wrap:wrap;gap:2px 10px;margin-top:4px;font-size:11px;color:var(--wl-sub,#6b7280);}',
+      '.wl-tipDesc{margin-top:8px;padding-top:8px;border-top:1px solid var(--wl-border,rgba(15,23,42,.1));white-space:pre-wrap;word-break:break-word;}',
+      '.wl-tipAura{margin-top:6px;padding-top:6px;border-top:1px dashed var(--wl-border,rgba(15,23,42,.1));color:var(--wl-sub,#6b7280);font-size:11.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word;}',
+      '.wl-tipAura b{color:var(--wl-text,#1f2329);font-weight:600;}',
+      '.wl-tipStats{margin-top:8px;padding-top:7px;border-top:1px solid var(--wl-border,rgba(15,23,42,.1));display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:11.5px;}',
+      '.wl-tipStat{display:contents;}',
+      '.wl-tipStat span{color:var(--wl-sub,#6b7280);white-space:nowrap;}',
+      '.wl-tipStat b{font-weight:600;text-align:right;white-space:normal;word-break:break-word;}',
+      '.wl-tipHint{margin-top:6px;font-size:11px;color:var(--wl-sub,#6b7280);}',
+      '.wl-tipNote{margin-top:6px;font-size:11.5px;color:var(--wl-sub,#6b7280);}',
+      '.wl-tipFoot{margin-top:8px;padding-top:6px;border-top:1px solid var(--wl-border,rgba(15,23,42,.1));font-size:10.5px;color:var(--wl-sub,#6b7280);line-height:1.45;}',
     ].join('\n');
 
     function ensureStyle() {
@@ -828,6 +1082,7 @@ window.__ModuleLoader__.load({
       var list = props.list || [], color = props.color || '#c9a24b';
       var max = list.reduce(function (m, a) { return Math.max(m, num(a.total)); }, 0) || 1;
       var openSt = useState(''); var openKey = openSt[0], setOpenKey = openSt[1];
+      useEffect(function () { wantSpellMeta((props.list || []).map(function (a) { return a.id; })); }, [props.list]);
       // 只有承伤技能有逐玩家明细；其他指标的行保持纯展示，不可点击。
       var canDrill = props.metric === 'taken' && !!props.breakdown && typeof props.breakdown === 'object';
       return h('div', { className: 'wl-card' },
@@ -842,19 +1097,22 @@ window.__ModuleLoader__.load({
             var rows = open ? ((props.breakdown && props.breakdown[rowKey]) || []) : [];
             var panelId = 'wl-ab-breakdown-' + rowKey.replace(/[^a-zA-Z0-9_-]/g, '_');
             var rowProps = { key: rowKey + '-' + i, className: 'wl-abRow' + (canDrill ? ' is-clickable' : '') + (open ? ' is-open' : '') };
+            var tipStats = [['总量', exact(a.total) + '（' + pct(a.pct) + '）'], ['命中', exact(a.hits) + ' 次'], ['暴击率', pct(a.critPct)], ['平均', exact(a.avg)], ['最高', exact(a.max)]];
+            var tipHint = canDrill ? (open ? '点击收起玩家承伤明细' : '点击查看哪些玩家承受了「' + a.name + '」') : '';
             if (canDrill) {
               rowProps.type = 'button';
               rowProps.style = { '--wl-ab': color };
-              rowProps.title = open ? '收起玩家承伤明细' : '点击查看哪些玩家承受了「' + a.name + '」';
               rowProps['aria-expanded'] = open;
               rowProps['aria-controls'] = panelId;
               rowProps.onClick = function () { setOpenKey(function (prev) { return prev === rowKey ? '' : rowKey; }); };
+              rowProps.onFocus = function (ev) { openSpellTip(a.id, a.name, tipStats, tipHint, ev.currentTarget.getBoundingClientRect(), true); };
+              rowProps.onBlur = closeSpellTip;
             }
             var row = h(canDrill ? 'button' : 'div', rowProps,
               h('div', { className: 'wl-abRank' }, i + 1),
-              h('div', { className: 'wl-abName', title: a.name },
+              h('div', { className: 'wl-abName' },
                 canDrill ? h('span', { className: 'wl-abCaret', 'aria-hidden': 'true' }, '▸') : null,
-                h('span', { className: 'wl-abNameText' }, a.name)
+                h(SpellInline, { id: a.id, name: a.name, stats: tipStats, hint: tipHint, noFocus: canDrill })
               ),
               h('div', { className: 'wl-abTrack' }, h('div', { className: 'wl-abFill', style: { width: Math.max(2, pctOf(num(a.total), max)) + '%', background: color } })),
               h('div', { className: 'wl-abVal' }, exact(a.total)),
@@ -887,6 +1145,7 @@ window.__ModuleLoader__.load({
 
     var EV_META = {
       death: { label: '阵亡', color: '#d2554f', short: '亡' },
+      feign: { label: '假死', color: '#c9a24b', short: '假' },
       interrupt: { label: '打断', color: '#3f86c9', short: '断' },
       dispel: { label: '驱散', color: '#3f9e7a', short: '驱' },
       encounter_start: { label: '首领战开始', color: '#c9a24b', short: '始' },
@@ -894,6 +1153,7 @@ window.__ModuleLoader__.load({
     };
     function eventSummary(e) {
       if (e.type === 'death') return [h('b', null, e.srcName || '未知'), ' 阵亡'];
+      if (e.type === 'feign') return [h('b', null, e.srcName || '未知'), ' 假死', h('span', { className: 'wl-dim' }, '（猎人假死，不计阵亡）')];
       if (e.type === 'interrupt') return [h('b', null, e.srcName || '未知'), ' 用「', e.by || '?', '」打断 ', h('b', null, e.dstName || '未知'), ' 的「', e.spell || '?', '」'];
       if (e.type === 'dispel') return [h('b', null, e.srcName || '未知'), ' 用「', e.by || '?', '」驱散 ', h('b', null, e.dstName || '未知'), ' 的「', e.spell || '?', '」'];
       if (e.type === 'encounter_start') return ['首领战开始：', h('b', null, e.name || '未知首领')];
@@ -902,7 +1162,7 @@ window.__ModuleLoader__.load({
     }
 
     function EventsCard(props) {
-      var filters = [['all', '全部'], ['death', '阵亡'], ['interrupt', '打断'], ['dispel', '驱散'], ['encounter_start', '首领开始'], ['encounter_end', '首领结束']];
+      var filters = [['all', '全部'], ['death', '阵亡'], ['feign', '假死'], ['interrupt', '打断'], ['dispel', '驱散'], ['encounter_start', '首领开始'], ['encounter_end', '首领结束']];
       var events = props.events || [];
       var win = props.window && props.window.active ? props.window : null;
       return h('div', { className: 'wl-card' },
@@ -1088,9 +1348,11 @@ window.__ModuleLoader__.load({
       if (ab.length) L = L.concat(ab); else L.push('- 暂无');
       var dlist = s.deaths || [];
       L.push('');
-      L.push('【阵亡】共 ' + dlist.length + ' 次' + (dlist.length ? '：' + dlist.slice(0, 12).map(function (d) {
-        return d.name + ' @ ' + clock(d.rel) + (d.kb ? '（致命：' + (d.kb.srcName || '?') + '「' + d.kb.spell + '」' + fmt(d.kb.amount) + '）' : '');
-      }).join('；') : ''));
+        var flist = s.feigns || [];
+        L.push('【阵亡】共 ' + dlist.length + ' 次' + (dlist.length ? '：' + dlist.slice(0, 12).map(function (d) {
+          return d.name + ' @ ' + clock(d.rel) + (d.kb ? '（致命：' + (d.kb.srcName || '?') + '「' + d.kb.spell + '」' + fmt(d.kb.amount) + '）' : '');
+        }).join('；') : ''));
+        if (flist.length) L.push('【猎人假死】' + flist.length + ' 次（已从阵亡排除）：' + flist.slice(0, 12).map(function (d) { var e = d.evidence || {}; return d.name + ' @ ' + clock(d.rel) + '（倒地后 ' + ((e.activeAfterMs || 0) / 1000).toFixed(1) + 's 恢复施法「' + (e.resumedSpell || '?') + '」）'; }).join('；'));
       if (detail && detail.player) {
         var p = detail.player;
         L.push('');
@@ -1123,19 +1385,27 @@ window.__ModuleLoader__.load({
       var tp = r.taken || { total: 0, hits: 0, abilities: [] };
       var hp = r.healing || { total: 0, hits: 0, abilities: [] };
       var kb = r.killingBlow;
+      var feign = !!(d.death && d.death.kind === 'feign');
+      var ev = (d.death && d.death.evidence) || {};
+      var before = feign ? '倒地前' : '死亡前';
       var L = [];
-      L.push('请使用 DSH 的 wowlog_death 工具，对下面这次阵亡做一次 WCL 风格的深度复盘（已从工作台附上死亡前 ' + r.windowSec + ' 秒快照）。');
+      L.push(feign ? '请使用 DSH 的 wowlog_death 工具，对下面这次猎人假死识别做核对，并结合倒地前 ' + r.windowSec + ' 秒快照复盘当时局面（这条已从真实阵亡统计排除）。' : '请使用 DSH 的 wowlog_death 工具，对下面这次阵亡做一次 WCL 风格的深度复盘（已从工作台附上死亡前 ' + r.windowSec + ' 秒快照）。');
       L.push('');
-      L.push('【定位参数】file="' + d.file + '"；segment="' + d.seg.id + '"；player="' + d.death.name + '"；death=' + playerOrder + '（该玩家在本场第 ' + playerOrder + ' 次阵亡）');
+      L.push('【定位参数】file="' + d.file + '"；segment="' + d.seg.id + '"；player="' + d.death.name + '"；death=' + playerOrder + '；kind="' + (feign ? 'feign' : 'death') + '"（该玩家本场第 ' + playerOrder + ' 条' + (feign ? '假死记录' : '真实阵亡') + '）');
       L.push('- 战斗段：#' + d.seg.id + '「' + d.seg.name + '」');
-      L.push('- 阵亡：' + d.death.name + ' @ ' + d.death.clock + '（战斗内 +' + clock(d.death.rel) + '）');
-      L.push('- 致命一击：' + (kb ? ((kb.srcName || '未知来源') + '「' + kb.spell + '」-' + exact(kb.amount) + (kb.crit ? '（暴击）' : '')) : '无直接承伤记录'));
-      L.push('- 窗口：死亡前 ' + r.windowSec + ' 秒，实际覆盖 ' + r.actualSec + ' 秒；承伤 ' + exact(tp.total) + ' / ' + tp.hits + ' 次；有效受疗 ' + exact(hp.total) + ' / ' + hp.hits + ' 次（过量 ' + exact(hp.overheal) + '）；施法 ' + ((r.casts || []).length) + ' 次');
+      L.push(feign ? '- 假死：' + d.death.name + ' 于 ' + d.death.clock + ' 出现 UNIT_DIED（战斗内 +' + clock(d.death.rel) + '），识别为猎人假死，不计真实阵亡' : '- 阵亡：' + d.death.name + ' @ ' + d.death.clock + '（战斗内 +' + clock(d.death.rel) + '；已排除识别出的猎人假死）');
+      if (feign) {
+        L.push('- 识别依据：整份日志职业指纹为猎人（' + (ev.classConfidence === 'high' ? '高' : ev.classConfidence === 'medium' ? '中' : '低') + '置信）；倒地后 ' + ((ev.activeAfterMs || 0) / 1000).toFixed(2) + 's 本人恢复施法「' + (ev.resumedSpell || '?') + '」（同场后续成功施法 ' + (ev.postDeathCasts || 0) + ' 次）；倒地至首次恢复施法前没有 SPELL_RESURRECT 或复活类光环');
+        if ((ev.postDeathTakenTotal || 0) > 0) L.push('- 旁证：倒地到首次恢复施法前还记录到 ' + ev.postDeathTakenHits + ' 次承伤、共 ' + fmt(ev.postDeathTakenTotal) + '；假死期间可能继续吃场地/持续伤害，所以“有承伤”不否定假死，恢复施法是主动证据');
+      } else {
+        L.push('- 致命一击：' + (kb ? ((kb.srcName || '未知来源') + '「' + kb.spell + '」-' + exact(kb.amount) + (kb.crit ? '（暴击）' : '')) : '无直接承伤记录'));
+      }
+      L.push('- 窗口：' + before + ' ' + r.windowSec + ' 秒，实际覆盖 ' + r.actualSec + ' 秒；承伤 ' + exact(tp.total) + ' / ' + tp.hits + ' 次；有效受疗 ' + exact(hp.total) + ' / ' + hp.hits + ' 次（过量 ' + exact(hp.overheal) + '）；施法 ' + ((r.casts || []).length) + ' 次');
       L.push('- 承伤构成：' + ((tp.abilities || []).slice(0, 8).map(function (a) { return a.spell + ' ' + fmt(a.total) + '（' + a.hits + ' 次，最高 ' + fmt(a.max) + '）'; }).join('；') || '无'));
       L.push('- 受疗构成：' + ((hp.abilities || []).slice(0, 8).map(function (a) { return a.spell + ' ' + fmt(a.total) + '（' + a.hits + ' 次）'; }).join('；') || '无'));
-      L.push('- 死亡前施法：' + ((r.casts || []).map(function (c) { return c.spell; }).join('、') || '无'));
+      L.push('- ' + before + '施法：' + ((r.casts || []).map(function (c) { return c.spell; }).join('、') || '无'));
       L.push('');
-      L.push('【时间线快照（最近 30 条，时间相对于死亡）】');
+      L.push('【时间线快照（最近 30 条，时间相对于' + (feign ? '倒地' : '死亡') + '）】');
       var tl = (r.timeline || []).slice(-30);
       if (tl.length) {
         tl.forEach(function (e) {
@@ -1147,10 +1417,17 @@ window.__ModuleLoader__.load({
       } else L.push('- 日志在窗口内没有可回放的事件（可能缺少承伤/治疗/施法记录）。');
       L.push('');
       L.push('【分析要求】');
-      L.push('1. 按时间顺序还原死亡经过：先吃到什么、什么时候开始掉血、治疗与自保技能是否到位、致命一击是什么。');
-      L.push('2. 区分“日志明确记录”“日志未覆盖（可能是机制杀、环境伤害或记录缺失）”和“基于经验的推测”，不要编造未出现的事件。');
-      L.push('3. 指出 1–2 个最关键的可避免失误，并给出该玩家和团队（治疗/坦克/指挥）各自可执行的改进建议。');
-      L.push('4. 如需验证，可再用 wowlog_player、wowlog_events、wowlog_death 读取原始数据。');
+      if (feign) {
+        L.push('1. 先说明这是已识别的猎人假死、不计入阵亡，并解释识别依据；不要把 UNIT_DIED 当成真实死亡或去找致命一击。');
+        L.push('2. 复盘倒地前承伤/治疗/施法，指出猎人为什么在此假死、对团队和自身是否合理；有后续承伤或倒地前承伤都不能单独推翻假死结论。');
+        L.push('3. 区分“日志明确记录”“日志未覆盖”和“经验推测”，不要编造未出现的事件。');
+        L.push('4. 如需验证，可再用 wowlog_death（kind="feign"）或 wowlog_events（type="all" 或 "feign"）读取原始数据。');
+      } else {
+        L.push('1. 按时间顺序还原死亡经过：先吃到什么、什么时候开始掉血、治疗与自保技能是否到位、致命一击是什么。');
+        L.push('2. 区分“日志明确记录”“日志未覆盖（可能是机制杀、环境伤害或记录缺失）”和“基于经验的推测”，不要编造未出现的事件。');
+        L.push('3. 指出 1–2 个最关键的可避免失误，并给出该玩家和团队（治疗/坦克/指挥）各自可执行的改进建议。');
+        L.push('4. 如需验证，可再用 wowlog_player、wowlog_events、wowlog_death 读取原始数据；假死记录需指定 kind="feign"。');
+      }
       return L.join('\n');
     }
 
@@ -2425,7 +2702,10 @@ window.__ModuleLoader__.load({
 
     function DeathRecapCard(props) {
       var s = props.summary || {};
-      var deaths = s.deaths || [];
+      // 阵亡回放只展示真实阵亡。假死仍由后端识别并保留给 wowlog_death / 事件工具，
+      // 但不混进这个板块的计数、名单或回放索引。
+      var realDeaths = s.deaths || [];
+      var deaths = realDeaths.slice().sort(function (a, b) { return (num(a.t) - num(b.t)) || (num(a.id || 0) - num(b.id || 0)); });
       var segId = s.seg ? s.seg.id : '';
       var idxSt = useState(0); var idx = idxSt[0], setIdx = idxSt[1];
       var dataSt = useState(null); var data = dataSt[0], setData = dataSt[1];
@@ -2441,7 +2721,7 @@ window.__ModuleLoader__.load({
         if (!props.file || !deaths.length) { setData(null); setBusy(false); return; }
         var alive = true;
         setBusy(true); setErr(''); setPlaying(false); setData(null);
-        apiFetch('/death', { file: props.file, seg: segId, index: idx }).then(function (d) {
+        apiFetch('/death', { file: props.file, seg: segId, index: idx, kind: 'death' }).then(function (d) {
           if (!alive) return;
           setData(d); setBusy(false);
           var len = ((d.recap && d.recap.timeline) || []).length;
@@ -2449,6 +2729,14 @@ window.__ModuleLoader__.load({
         }).catch(function (e) { if (!alive) return; setBusy(false); setErr(errText(e)); });
         return function () { alive = false; };
       }, [props.file, segId, idx, deaths.length, props.tick, retry]);
+      useEffect(function () {
+        if (!data) return;
+        var r0 = data.recap || {};
+        var ids = [];
+        ['taken', 'healing'].forEach(function (k) { ((r0[k] && r0[k].abilities) || []).forEach(function (a) { ids.push(a.spellId); }); });
+        (r0.timeline || []).forEach(function (e) { if (e.spellId) ids.push(e.spellId); });
+        wantSpellMeta(ids);
+      }, [data]);
 
       var timeline = (data && data.recap && data.recap.timeline) || [];
       var len = timeline.length;
@@ -2464,18 +2752,19 @@ window.__ModuleLoader__.load({
       if (!deaths.length) {
         return h('div', { className: 'wl-card' },
           h('div', { className: 'wl-cardHead' }, h('div', { className: 'wl-cardTitle' }, '阵亡回放'), h('div', { className: 'wl-cardNote' }, '死亡前 15 秒 · 逐事件重播')),
-          h('div', { className: 'wl-cardBody' }, h('div', { className: 'wl-empty' }, '这个战斗段里没有阵亡记录 —— 团队全员存活。'))
+          h('div', { className: 'wl-cardBody' }, h('div', { className: 'wl-empty' }, '这个战斗段里没有真实阵亡记录。'))
         );
       }
 
       var curDeath = deaths[idx] || deaths[0];
+      var before = '死亡前';
       var r = (data && data.recap) || {};
       var kb = r.killingBlow;
       var tp = r.taken || { total: 0, hits: 0, abilities: [] };
       var hp = r.healing || { total: 0, hits: 0, abilities: [] };
       var done = timeline.slice(0, step);
-      var dealt = 0, healed = 0, castN = 0;
-      done.forEach(function (e) { if (e.kind === 'damage') dealt += num(e.amount); else if (e.kind === 'heal') healed += num(e.amount); else castN += 1; });
+      var dealt = 0, healed = 0, castsDoneCount = 0;
+      done.forEach(function (e) { if (e.kind === 'damage') dealt += num(e.amount); else if (e.kind === 'heal') healed += num(e.amount); else castsDoneCount += 1; });
       var net = dealt - healed;
       var maxT = 0;
       timeline.forEach(function (e) { if (e.kind === 'damage') maxT = Math.max(maxT, num(e.amount)); });
@@ -2484,7 +2773,7 @@ window.__ModuleLoader__.load({
       if (data && data.death) {
         var c = 0;
         for (var di = 0; di <= idx && di < deaths.length; di++) {
-          if (deaths[di].guid === data.death.guid || deaths[di].name === data.death.name) c++;
+          if ((deaths[di].kind || 'death') === (data.death.kind || 'death') && (deaths[di].guid === data.death.guid || deaths[di].name === data.death.name)) c++;
         }
         order = c || 1;
       }
@@ -2506,8 +2795,9 @@ window.__ModuleLoader__.load({
         return h('div', null,
           h('div', { className: 'wl-drSub' }, h('span', null, title), h('span', null, arr.length + ' 项')),
           arr.length ? h('div', { className: 'wl-drAbList' }, arr.slice(0, 6).map(function (a, i) {
-            return h('div', { key: (a.spellId || a.spell) + i, className: 'wl-drAb', title: a.spell + ' · ' + exact(a.total) + ' · 命中 ' + a.hits + ' 次 · 最高 ' + exact(a.max) + ' · 占比 ' + pct(a.pct) },
-              h('span', { className: 'wl-drAbName' }, a.spell),
+            var drStats = [['总量', exact(a.total)], ['命中', exact(a.hits) + ' 次'], ['最高', exact(a.max)], ['占比', pct(a.pct)]];
+            return h('div', { key: (a.spellId || a.spell) + i, className: 'wl-drAb' },
+              h('span', { className: 'wl-drAbName' }, h(SpellInline, { id: a.spellId, name: a.spell, stats: drStats, hint: '死亡前 ' + (r.windowSec || 15) + ' 秒窗口内' })),
               h('span', { className: 'wl-drAbVal' }, fmt(a.total) + ' · ' + a.hits + ' 次'),
               h('div', { className: 'wl-drAbTrack' }, h('div', { className: 'wl-drAbFill', style: { width: Math.max(2, pctOf(num(a.total), max)) + '%', background: color } }))
             );
@@ -2517,7 +2807,9 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'wl-card' },
         h('div', { className: 'wl-cardHead' },
-          h('div', { className: 'wl-cardTitle' }, '阵亡回放', h('span', { className: 'wl-badge is-fail' }, deaths.length + ' 次阵亡')),
+          h('div', { className: 'wl-cardTitle' }, '阵亡回放',
+            h('span', { className: 'wl-badge is-fail' }, realDeaths.length + ' 次阵亡')
+          ),
           h('div', { className: 'wl-drHeadRight' }, h('div', { className: 'wl-cardNote' }, '死亡前 15 秒 · 承伤 / 受疗 / 施法'))
         ),
         h('div', { className: 'wl-cardBody' },
@@ -2530,8 +2822,8 @@ window.__ModuleLoader__.load({
           })),
 
           err ? h('div', { className: 'wl-err' }, '阵亡回放读取失败：' + err, h('button', { type: 'button', className: 'wl-btn', onClick: function () { setRetry(retry + 1); } }, '重试'))
-            : busy && !data ? h('div', { className: 'wl-loading', style: { padding: '22px 10px' } }, h('div', { className: 'wl-spinner' }), '读取死亡前 15 秒记录…')
-            : !data ? h('div', { className: 'wl-empty' }, '选择上方一名阵亡玩家查看回放')
+            : busy && !data ? h('div', { className: 'wl-loading', style: { padding: '22px 10px' } }, h('div', { className: 'wl-spinner' }), '读取阵亡前 15 秒记录…')
+            : !data ? h('div', { className: 'wl-empty' }, '选择上方一名玩家查看阵亡回放')
             : h('div', null,
               kb ? h('div', { className: 'wl-drKB' },
                 h('span', { className: 'wl-drKBTag' }, '致命一击'),
@@ -2543,10 +2835,10 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'wl-drKBSub' }, '死亡前 ' + (r.windowSec || 15) + ' 秒内没有这名玩家的直接承伤记录（可能是机制杀、环境伤害，或日志未覆盖）')
               ),
               h('div', { className: 'wl-drStats' },
-                h('div', { className: 'wl-drStat', title: '死亡前窗口内实际承受的伤害' }, h('div', { className: 'wl-drStatL' }, '承伤总量'), h('div', { className: 'wl-drStatV', style: { color: 'var(--wl-red)' } }, fmt(tp.total)), h('div', { className: 'wl-drStatS' }, '命中 ' + tp.hits + ' 次 · 最高 ' + fmt(maxT))),
-                h('div', { className: 'wl-drStat', title: '死亡前窗口内实际受到的有效治疗' }, h('div', { className: 'wl-drStatL' }, '有效受疗'), h('div', { className: 'wl-drStatV', style: { color: 'var(--wl-green)' } }, fmt(hp.total)), h('div', { className: 'wl-drStatS' }, '命中 ' + hp.hits + ' 次 · 过量 ' + fmt(hp.overheal))),
-                h('div', { className: 'wl-drStat', title: '承伤总量 − 有效受疗总量' }, h('div', { className: 'wl-drStatL' }, '净承伤'), h('div', { className: 'wl-drStatV', style: { color: net > 0 ? 'var(--wl-red)' : 'var(--wl-green)' } }, (net > 0 ? '-' : '') + fmt(Math.abs(net))), h('div', { className: 'wl-drStatS' }, '承伤 − 有效治疗')),
-                h('div', { className: 'wl-drStat' }, h('div', { className: 'wl-drStatL' }, '施法次数'), h('div', { className: 'wl-drStatV' }, String((r.casts || []).length)), h('div', { className: 'wl-drStatS' }, '死亡前 ' + (r.windowSec || 15) + ' 秒内'))
+                h('div', { className: 'wl-drStat', title: before + '窗口内实际承受的伤害' }, h('div', { className: 'wl-drStatL' }, before + '承伤'), h('div', { className: 'wl-drStatV', style: { color: 'var(--wl-red)' } }, fmt(tp.total)), h('div', { className: 'wl-drStatS' }, '命中 ' + tp.hits + ' 次 · 最高 ' + fmt(maxT))),
+                h('div', { className: 'wl-drStat', title: before + '窗口内实际受到的有效治疗' }, h('div', { className: 'wl-drStatL' }, before + '受疗'), h('div', { className: 'wl-drStatV', style: { color: 'var(--wl-green)' } }, fmt(hp.total)), h('div', { className: 'wl-drStatS' }, '命中 ' + hp.hits + ' 次 · 过量 ' + fmt(hp.overheal))),
+                h('div', { className: 'wl-drStat', title: before + '承伤总量 − 有效受疗总量' }, h('div', { className: 'wl-drStatL' }, before + '净承伤'), h('div', { className: 'wl-drStatV', style: { color: net > 0 ? 'var(--wl-red)' : 'var(--wl-green)' } }, (net > 0 ? '-' : '') + fmt(Math.abs(net))), h('div', { className: 'wl-drStatS' }, '承伤 − 有效治疗')),
+                h('div', { className: 'wl-drStat' }, h('div', { className: 'wl-drStatL' }, '施法次数'), h('div', { className: 'wl-drStatV' }, String((r.casts || []).length)), h('div', { className: 'wl-drStatS' }, before + ' ' + (r.windowSec || 15) + ' 秒内'))
               ),
               h('div', { className: 'wl-drReplay' },
                 h('div', { className: 'wl-drCtl' },
@@ -2559,7 +2851,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'wl-drCum' },
                   h('span', null, '已发生承伤 ', h('b', { className: 'is-bad' }, '-' + exact(dealt))),
                   h('span', null, '已发生有效受疗 ', h('b', { className: 'is-good' }, '+' + exact(healed))),
-                  h('span', null, '施法 ', h('b', null, String(castN)) + ' 次')
+                  h('span', null, '施法 ', h('b', null, String(castsDoneCount)), ' 次')
                 )
               ),
               h('div', { className: 'wl-drTimeline' },
@@ -2572,7 +2864,7 @@ window.__ModuleLoader__.load({
                     h('span', { className: 'wl-drEvText' }, evText(e)),
                     e.kind === 'damage' ? h('span', { className: 'wl-drEvAmt is-damage' }, '-' + exact(e.amount) + (e.crit ? ' ✦' : '')) : e.kind === 'heal' ? h('span', { className: 'wl-drEvAmt is-heal' }, '+' + exact(e.amount)) : null
                   );
-                }) : h('div', { className: 'wl-empty', style: { padding: '12px 4px' } }, '日志在死亡前窗口内没有可回放的承伤 / 受疗 / 施法事件'),
+                }) : h('div', { className: 'wl-empty', style: { padding: '12px 4px' } }, '日志在' + before + '窗口内没有可回放的承伤 / 受疗 / 施法事件'),
                 h('div', { className: 'wl-drDeathMark' }, '阵亡：' + curDeath.name + ' · ' + (curDeath.clock || ''))
               ),
               h('div', { className: 'wl-drCols' },
@@ -2722,6 +3014,14 @@ window.__ModuleLoader__.load({
       var d = props.detail;
       var tabSt = useState(props.metric || 'damage'); var tab = tabSt[0], setTab = tabSt[1];
       useEffect(function () { setTab(props.metric || 'damage'); }, [props.metric]);
+      useEffect(function () {
+        if (!d) return;
+        var ids = [];
+        ['damage', 'heal', 'taken'].forEach(function (k) { (d[k] || []).forEach(function (a) { ids.push(a.id); }); });
+        (d.casts || []).forEach(function (c) { ids.push(c.id); });
+        (d.auras || []).forEach(function (a) { ids.push(a.spellId); });
+        wantSpellMeta(ids);
+      }, [d]);
       if (props.error && !d) {
         return h('div', { className: 'wl-panel' }, h('div', { className: 'wl-panelInner' }, h('div', { className: 'wl-empty' }, '玩家详情加载失败：' + props.error)));
       }
@@ -2767,7 +3067,17 @@ window.__ModuleLoader__.load({
       var abMax = abList.reduce(function (m, a) { return Math.max(m, num(a.total)); }, 0) || 1;
       var buffs = (d.auras || []).filter(function (a) { return a.type === 'BUFF'; }).slice(0, 6);
       var debuffs = (d.auras || []).filter(function (a) { return a.type !== 'BUFF'; }).slice(0, 6);
-      var evList = (d.events || []).slice(-12);
+      var targetKey = tab === 'damage' ? 'damage' : tab === 'heal' ? 'heal' : '';
+      var targetTitle = tab === 'damage' ? '伤害输出目标占比' : '治疗目标占比';
+      var targetAll = targetKey && d.targets && d.targets[targetKey] ? d.targets[targetKey].slice().sort(function (a, b) { return num(b.total) - num(a.total); }) : [];
+      var targetRows = targetAll.slice(0, 10);
+      if (targetAll.length > 10) {
+        var targetRest = targetAll.slice(10);
+        var restTotal = 0; var restHits = 0; var restPct = 0;
+        targetRest.forEach(function (x) { restTotal += num(x.total); restHits += num(x.hits); restPct += num(x.pct); });
+        targetRows.push({ name: '其他 ' + targetRest.length + ' 个目标', total: restTotal, hits: restHits, pct: Math.round(restPct * 10) / 10, other: true });
+      }
+      var targetMax = targetRows.reduce(function (m, x) { return Math.max(m, num(x.total)); }, 0) || 1;
 
       return h('div', { className: 'wl-panel' }, h('div', { className: 'wl-panelInner', style: { opacity: props.loading ? 0.65 : 1, transition: 'opacity .15s' } },
         h('div', { className: 'wl-pHead' },
@@ -2800,26 +3110,33 @@ window.__ModuleLoader__.load({
           })),
           h('div', { className: 'wl-subTitle' }, h('span', null, M.label + '技能构成'), h('span', { style: { fontWeight: 400, color: 'var(--wl-sub)' } }, abList.length + ' 项')),
           abList.length ? h('div', { className: 'wl-pAb' }, abList.slice(0, 10).map(function (a, i) {
-            return h('div', { key: (a.id || a.name) + i, className: 'wl-pAbRow', title: a.name + ' · ' + exact(a.total) + ' · 命中 ' + a.hits + ' 次 · 暴击 ' + pct(a.critPct) + ' · 平均 ' + exact(a.avg) + ' · 最高 ' + exact(a.max) },
-              h('span', { className: 'wl-pAbName' }, a.name),
+            var tipStats = [['总量', exact(a.total) + '（' + pct(a.pct) + '）'], ['命中', exact(a.hits) + ' 次'], ['暴击率', pct(a.critPct)], ['平均', exact(a.avg)], ['最高', exact(a.max)]];
+            return h('div', { key: (a.id || a.name) + i, className: 'wl-pAbRow' },
+              h('span', { className: 'wl-pAbName' }, h(SpellInline, { id: a.id, name: a.name, stats: tipStats })),
               h('span', { className: 'wl-pAbVal' }, exact(a.total), h('span', { style: { color: 'var(--wl-sub)', fontWeight: 400, marginLeft: '5px' } }, pct(a.pct))),
               h('div', { className: 'wl-pAbTrack' }, h('div', { className: 'wl-pAbFill', style: { width: Math.max(2, pctOf(num(a.total), abMax)) + '%', background: M.color } }))
             );
           })) : h('div', { className: 'wl-empty', style: { padding: '12px 0' } }, '暂无该类型技能数据'),
           h('div', { className: 'wl-subTitle' }, h('span', null, '施法成功次数')),
-          (d.casts || []).length ? h('div', { className: 'wl-chips' }, (d.casts || []).slice(0, 12).map(function (c, i) { return h('span', { key: i, className: 'wl-chip' }, c.name, h('b', null, '×' + c.casts)); })) : h('div', { className: 'wl-empty', style: { padding: '6px 0' } }, '暂无施法数据'),
+          (d.casts || []).length ? h('div', { className: 'wl-chips' }, (d.casts || []).slice(0, 12).map(function (c, i) {
+            return h('span', { key: i, className: 'wl-chip' },
+              h(SpellInline, { id: c.id, name: c.name, stats: [['成功施放', exact(c.casts) + ' 次']] }),
+              h('b', null, '×' + c.casts));
+          })) : h('div', { className: 'wl-empty', style: { padding: '6px 0' } }, '暂无施法数据'),
           h('div', { className: 'wl-subTitle' }, h('span', null, '增益覆盖（BUFF）')),
           buffs.length ? buffs.map(function (a, i) {
+            var auraStats = [['覆盖率', pct(a.pct)], ['覆盖时长', a.uptimeSec + ' 秒'], ['获得次数', a.apps + ' 次'], ['类型', '增益（BUFF）']];
             return h('div', { key: 'b' + i, className: 'wl-auraRow' },
-              h('span', { className: 'wl-pAbName', title: a.name }, a.name),
+              h('span', { className: 'wl-pAbName' }, h(SpellInline, { id: a.spellId, name: a.name, stats: auraStats })),
               h('span', { className: 'wl-auraMeta' }, pct(a.pct) + ' · ' + a.uptimeSec + 's · ' + a.apps + ' 次'),
               h('div', { className: 'wl-auraTrack' }, h('div', { className: 'wl-auraFill', style: { width: Math.min(100, num(a.pct)) + '%' } }))
             );
           }) : h('div', { className: 'wl-empty', style: { padding: '4px 0' } }, '暂无增益覆盖数据'),
           h('div', { className: 'wl-subTitle' }, h('span', null, '减益覆盖（DEBUFF）')),
           debuffs.length ? debuffs.map(function (a, i) {
+            var debuffStats = [['覆盖率', pct(a.pct)], ['覆盖时长', a.uptimeSec + ' 秒'], ['获得次数', a.apps + ' 次'], ['类型', '减益（DEBUFF）']];
             return h('div', { key: 'd' + i, className: 'wl-auraRow' },
-              h('span', { className: 'wl-pAbName', title: a.name }, a.name),
+              h('span', { className: 'wl-pAbName' }, h(SpellInline, { id: a.spellId, name: a.name, stats: debuffStats })),
               h('span', { className: 'wl-auraMeta' }, pct(a.pct) + ' · ' + a.uptimeSec + 's · ' + a.apps + ' 次'),
               h('div', { className: 'wl-auraTrack' }, h('div', { className: 'wl-auraFill is-debuff', style: { width: Math.min(100, num(a.pct)) + '%' } }))
             );
@@ -2829,13 +3146,25 @@ window.__ModuleLoader__.load({
             (d.interruptAb || []).slice(0, 6).map(function (x, i) { return h('span', { key: 'i' + i, className: 'wl-chip' }, '打断 ' + x.name, h('b', null, '×' + x.count)); }),
             (d.dispelAb || []).slice(0, 6).map(function (x, i) { return h('span', { key: 'd' + i, className: 'wl-chip' }, '驱散 ' + x.name, h('b', null, '×' + x.count)); })
           ) : null,
-          evList.length ? h('div', { className: 'wl-subTitle' }, h('span', null, '相关事件'), h('span', { style: { fontWeight: 400, color: 'var(--wl-sub)' } }, '最近 ' + evList.length + ' 条')) : null,
-          evList.length ? h('div', { className: 'wl-pEvents' }, evList.map(function (e, i) {
-            return h('div', { key: i, className: 'wl-pEvent' },
-              h('span', { className: 'wl-pEventT' }, '+' + clock(e.rel)),
-              h('span', { className: 'wl-pEventX' }, eventSummary(e))
-            );
-          })) : null
+          targetKey ? h('div', { className: 'wl-targetBlock', role: 'group', 'aria-label': targetTitle }, [
+            h('div', { key: 'head', className: 'wl-subTitle' },
+              h('span', null, targetTitle),
+              h('span', { style: { fontWeight: 400, color: 'var(--wl-sub)' } }, targetAll.length + ' 个目标 · ' + (tab === 'heal' ? '含护盾吸收' : '按有效伤害'))
+            ),
+            targetRows.length ? h('div', { key: 'chart', className: 'wl-tgtList', role: 'list', 'aria-label': targetTitle }, targetRows.map(function (t, i) {
+              var targetColor = tab === 'heal' ? 'linear-gradient(90deg, #2f8c6a, #63c7a0)' : 'linear-gradient(90deg, #b65e38, #ef9b6b)';
+              var targetLabel = t.other ? t.name : splitName(t.name).main;
+              var targetTip = t.name + ' · ' + exact(t.total) + '（' + pct(t.pct) + '）· ' + exact(t.hits) + ' 次' + (tab === 'heal' ? ' · 含有效治疗与护盾吸收' : ' · 有效伤害');
+              return h('div', { key: t.name + i, className: 'wl-tgtRow', role: 'listitem', title: targetTip, 'aria-label': targetLabel + ' ' + exact(t.total) + '，占比 ' + pct(t.pct) },
+                h('div', { className: 'wl-tgtTop' },
+                  h('span', { className: 'wl-tgtName' }, targetLabel),
+                  h('span', { className: 'wl-tgtVal' }, exact(t.total)),
+                  h('span', { className: 'wl-tgtPct' }, pct(t.pct))
+                ),
+                h('div', { className: 'wl-tgtTrack' }, h('div', { className: 'wl-tgtFill', style: { width: Math.max(1.5, Math.min(100, pctOf(num(t.total), targetMax))) + '%', background: targetColor } }))
+              );
+            })) : h('div', { key: 'empty', className: 'wl-empty', style: { padding: '4px 0' } }, tab === 'heal' ? '暂无治疗目标数据' : '暂无伤害输出目标数据')
+          ]) : null
         )
       ));
     }
@@ -2846,6 +3175,10 @@ window.__ModuleLoader__.load({
       var logsSt = useState(null); var logs = logsSt[0], setLogs = logsSt[1];
       var logsErrSt = useState(''); var logsErr = logsErrSt[0], setLogsErr = logsErrSt[1];
       var logsBusySt = useState(false); var logsBusy = logsBusySt[0], setLogsBusy = logsBusySt[1];
+      var manualOpenSt = useState(false); var manualOpen = manualOpenSt[0], setManualOpen = manualOpenSt[1];
+      var manualPathSt = useState(''); var manualPath = manualPathSt[0], setManualPath = manualPathSt[1];
+      var manualBusySt = useState(false); var manualBusy = manualBusySt[0], setManualBusy = manualBusySt[1];
+      var manualErrSt = useState(''); var manualErr = manualErrSt[0], setManualErr = manualErrSt[1];
       var fileSt = useState(function () { return readStored('dsh-wowlog.file', ''); }); var file = fileSt[0], setFile = fileSt[1];
       var segSt = useState('auto'); var seg = segSt[0], setSeg = segSt[1];
       var metricSt = useState(function () { var m = readStored('dsh-wowlog.metric', 'damage'); return METRICS[m] ? m : 'damage'; }); var metric = metricSt[0], setMetric = metricSt[1];
@@ -3041,10 +3374,10 @@ window.__ModuleLoader__.load({
       }, [view, file, tick, overviewPoll]);
 
       function chooseFile(next) {
-        if (!next || next === file) return;
+        if (next === file) return;
         setWclData(null); setWclBusy(false); setWclErr('');
         setOverviewData(null); setOverviewBusy(false); setOverviewErr('');
-        setRange(null); setFile(next); setSeg('auto'); setSelectedGuid(''); setDetail(null); setEvents([]); setEventType('all'); setSummary(null); setSumErr('');
+        setRange(null); setFile(next || ''); setSeg('auto'); setSelectedGuid(''); setDetail(null); setEvents([]); setEventType('all'); setSummary(null); setSumErr('');
       }
       function chooseSeg(next) {
         if (String(next) === String(seg)) return;
@@ -3056,6 +3389,40 @@ window.__ModuleLoader__.load({
         setMetric(next);
       }
       function refresh() { setTick(tick + 1); }
+      function toggleManualPanel() { setManualErr(''); setManualOpen(!manualOpen); }
+      function closeManualPanel() { setManualErr(''); setManualOpen(false); }
+      function addManualLog(rawPath) {
+        var v = String(rawPath || '').trim();
+        if (!v) { setManualErr('请输入或浏览选择日志文件'); return Promise.resolve(); }
+        setManualBusy(true); setManualErr('');
+        return apiPost('/logs/manual', { path: v }).then(function (d) {
+          setManualBusy(false);
+          if (d.listing) setLogs(d.listing);
+          setManualPath('');
+          setManualOpen(false);
+          if (d.file && d.file.path) chooseFile(d.file.path);
+          return d;
+        }).catch(function (e) { setManualBusy(false); setManualErr(errText(e)); });
+      }
+      function browseManualLog() {
+        setManualBusy(true); setManualErr('');
+        return apiPost('/logs/pick', {}).then(function (d) {
+          if (d.unsupported) { setManualBusy(false); setManualErr(d.message || '当前环境不支持系统文件选择框，请粘贴日志完整路径。'); return; }
+          if (!d.path) { setManualBusy(false); return; }
+          return addManualLog(d.path);
+        }).catch(function (e) { setManualBusy(false); setManualErr(errText(e)); });
+      }
+      function removeManualLog(p) {
+        setManualBusy(true); setManualErr('');
+        return apiPost('/logs/manual/remove', { path: p }).then(function (d) {
+          setManualBusy(false);
+          if (d.listing) setLogs(d.listing);
+          if (file === p) {
+            var next = d.listing && d.listing.files && d.listing.files[0] ? d.listing.files[0].path : '';
+            chooseFile(next);
+          }
+        }).catch(function (e) { setManualBusy(false); setManualErr(errText(e)); });
+      }
       function toggleCompare() {
         if (compareOn) { setCompareOn(false); return; }
         if (!file) return;
@@ -3111,6 +3478,8 @@ window.__ModuleLoader__.load({
       }
 
       var files = (logs && logs.files) || [];
+      var manualFiles = (logs && logs.manualFiles) || [];
+      var manualMissing = (logs && logs.manualMissing) || [];
       var segs = (summary && (summary.segments || [])) || [];
 
       return h('div', { className: 'wl-root' },
@@ -3126,14 +3495,48 @@ window.__ModuleLoader__.load({
               files.length ? h('select', { className: 'wl-select', value: file, title: file, onChange: function (e) { chooseFile(e.target.value); }, 'aria-label': '选择战斗日志' },
                 files.map(function (f) {
                   var mb = Math.max(0.1, f.size / 1048576);
-                  return h('option', { key: f.path, value: f.path }, f.name + ' · ' + mb.toFixed(1) + ' MB · ' + (f.mtimeText || '').slice(5, 16));
+                  return h('option', { key: f.path, value: f.path, title: f.path }, (f.source === 'manual' ? '[手动] ' : '') + f.name + ' · ' + mb.toFixed(1) + ' MB · ' + (f.mtimeText || '').slice(5, 16));
                 })
               ) : null,
+              h('button', { type: 'button', className: 'wl-btn wl-manualToggle' + (manualOpen ? ' is-on' : ''), onClick: toggleManualPanel, title: '自动扫描保持开启；也可以手动挑选任意位置的 WoW 战斗日志', 'aria-expanded': manualOpen, 'aria-controls': 'dsh-wowlog-manual' }, '手动选择'),
               h('button', { type: 'button', className: 'wl-btn' + (compareOn ? ' is-on' : ''), onClick: toggleCompare, disabled: !file || !files.length, title: '选择另一份日志或战斗段与当前战斗并排对比', 'aria-pressed': compareOn }, '⇄ 对比模式'),
               h('button', { type: 'button', className: 'wl-btn wl-chatToggle' + (chatOpen ? ' is-on' : ''), onClick: toggleChatDrawer, title: chatOpen ? '收起右侧 AI 日志助手（保留当前对话）' : '打开右侧 AI 日志助手，直接对话分析当前战斗或选区', 'aria-pressed': chatOpen, 'aria-controls': 'dsh-wowlog-chat' }, h(AIIcon), 'AI 对话'),
               h('button', { type: 'button', className: 'wl-btn' + (logsBusy || busy ? ' is-spin' : ''), onClick: refresh, disabled: logsBusy, title: '重新扫描日志目录并刷新分析' }, h(RefreshIcon), '刷新')
             )
           ),
+
+          manualOpen ? h('section', { id: 'dsh-wowlog-manual', className: 'wl-manualPanel', role: 'region', 'aria-label': '手动选择战斗日志', onKeyDown: function (e) { if (e.key === 'Escape') closeManualPanel(); } },
+            h('div', { className: 'wl-manualHead' },
+              h('div', null,
+                h('div', { className: 'wl-manualTitle' }, '手动选择日志文件'),
+                h('div', { className: 'wl-manualHint' }, '自动扫描继续运行；手动选中的日志会加入上方列表并保留到下次打开。只读取本机文件，不上传日志。')
+              ),
+              h('button', { type: 'button', className: 'wl-manualClose', onClick: closeManualPanel, title: '收起手动选择面板（已选日志与当前分析不受影响）' }, '收起')
+            ),
+            h('div', { className: 'wl-manualForm' },
+              h('button', { type: 'button', className: 'wl-btn is-primary', onClick: browseManualLog, disabled: manualBusy, title: '打开系统文件选择框，挑选 WoWCombatLog*.txt 日志文件' }, manualBusy ? '请选择日志文件…' : '浏览本机文件…'),
+              h('input', { type: 'text', className: 'wl-manualInput', value: manualPath, onChange: function (e) { setManualPath(e.target.value); if (manualErr) setManualErr(''); }, onKeyDown: function (e) { if (e.key === 'Enter') { e.preventDefault(); if (!manualBusy && manualPath.trim()) addManualLog(manualPath); } }, placeholder: '或粘贴日志完整路径，例如 D:\\WoWLogs\\WoWCombatLog-xxxx.txt', disabled: manualBusy, 'aria-label': '日志文件的完整路径', spellCheck: false, autoComplete: 'off' }),
+              h('button', { type: 'button', className: 'wl-btn', onClick: function () { addManualLog(manualPath); }, disabled: manualBusy || !manualPath.trim(), title: '添加并打开这份日志文件' }, '添加并打开')
+            ),
+            manualErr ? h('div', { className: 'wl-manualErr', role: 'alert' }, manualErr) : null,
+            (manualFiles.length || manualMissing.length) ? h('div', { className: 'wl-manualList' },
+              h('span', null, '手动添加：'),
+              manualFiles.map(function (p) {
+                var f = files.filter(function (x) { return x.path === p; })[0];
+                var nm = f ? f.name : p.split(/[\\/]/).pop();
+                return h('span', { key: 'm-' + p, className: 'wl-manualChip', title: p },
+                  h('span', { className: 'wl-manualChipName' }, nm),
+                  h('button', { type: 'button', onClick: function () { removeManualLog(p); }, disabled: manualBusy, 'aria-label': '移除手动日志 ' + nm, title: '从手动列表移除（不会删除磁盘上的日志文件）' }, '移除')
+                );
+              }),
+              manualMissing.map(function (m) {
+                return h('span', { key: 'x-' + m.path, className: 'wl-manualChip is-missing', title: m.path },
+                  h('span', { className: 'wl-manualChipName' }, m.name + '（找不到）'),
+                  h('button', { type: 'button', onClick: function () { removeManualLog(m.path); }, disabled: manualBusy, 'aria-label': '移除已丢失的手动日志 ' + m.name, title: '日志文件当前不在该路径，可移除这条手动记录' }, '移除')
+                );
+              })
+            ) : null
+          ) : null,
 
           files.length ? h('div', { className: 'wl-viewBar' },
             h('div', { className: 'wl-viewNav', role: 'tablist', 'aria-label': '日志视图' },
@@ -3250,7 +3653,8 @@ window.__ModuleLoader__.load({
           onClose: function () { setChatDrawer(false); },
           summary: summary, detail: detail, metric: metric, range: range,
           compareOn: compareOn, cmpData: cmpData, cmpFile: cmpFile
-        }))
+        })),
+        h(SpellTipLayer)
       );
     }
 
@@ -3308,6 +3712,6 @@ window.__ModuleLoader__.load({
       );
     }
 
-    return { name: name, inject: inject, apply: apply, WoWLog: WoWLog, __test: { splitName: splitName, fmt: fmt, exact: exact, clock: clock, RankingOverview: RankingOverview, AbilityCard: AbilityCard, ensureStyle: ensureStyle } };
+    return { name: name, inject: inject, apply: apply, WoWLog: WoWLog, __test: { splitName: splitName, fmt: fmt, exact: exact, clock: clock, RankingOverview: RankingOverview, AbilityCard: AbilityCard, ensureStyle: ensureStyle, SpellInline: SpellInline, SpellTipLayer: SpellTipLayer } };
   }
 });

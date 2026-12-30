@@ -5,6 +5,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
 import { parseLog, buildSummary, buildPlayer, buildDeath, buildComparison, listLogFiles, getSegMeta, resolveWindow, publicWindow } from './engine.js';
 import { estimateWclRanks, renderWclEstimateText, canonicalProfiles, publicProfile, buildLogRankContext, triggerLogRankJob, resumeWclRankJobs, stopWclRankJobs, buildWclOverview } from './wcl.js';
 
@@ -29,6 +32,122 @@ function sendJson(res, status, obj) {
   res.end(body);
 }
 function fail(res, status, message) { sendJson(res, status, { ok: false, error: String(message || 'unknown error') }); }
+
+// --- spell icon / tooltip metadata (built from wowsims/forever game data) ---
+let spellMetaCache = null;
+function loadSpellMeta() {
+  if (spellMetaCache) return spellMetaCache;
+  try {
+    const file = fileURLToPath(new URL('./assets/spell-meta.json', import.meta.url));
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    spellMetaCache = { dir: path.join(path.dirname(file), 'spell-icons'), spells: (parsed && parsed.spells) || {} };
+  } catch (e) {
+    console.warn(`dsh-wowlog: 读取技能元数据失败: ${e && e.message ? e.message : e}`);
+    spellMetaCache = { dir: '', spells: {} };
+  }
+  return spellMetaCache;
+}
+const spellIconCache = new Map();
+function spellIconData(icon) {
+  if (!icon || !/^[a-zA-Z0-9_]+$/.test(icon)) return '';
+  if (spellIconCache.has(icon)) return spellIconCache.get(icon);
+  let uri = '';
+  try {
+    const meta = loadSpellMeta();
+    const buf = fs.readFileSync(path.join(meta.dir, icon + '.jpg'));
+    if (buf.length > 0) uri = 'data:image/jpeg;base64,' + buf.toString('base64');
+  } catch { /* missing icon: leave blank */ }
+  spellIconCache.set(icon, uri);
+  return uri;
+}
+function spellMetaFor(ids) {
+  const meta = loadSpellMeta();
+  const spells = {};
+  for (const id of ids) {
+    const s = meta.spells[id];
+    if (!s) { spells[id] = null; continue; }
+    const out = {};
+    for (const k of ['n', 'e', 'r', 'i', 'lvl', 'cd', 'gcd', 'dur', 'rng', 'cls', 'h', 'd', 'a', 'z', 'mt']) {
+      if (s[k] !== undefined) out[k] = s[k];
+    }
+    if (s.i) { const uri = spellIconData(s.i); if (uri) out.icon = uri; }
+    spells[id] = out;
+  }
+  return { spells };
+}
+
+function readJsonBody(req, limit = 16384) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let size = 0; let done = false;
+    req.on('data', (c) => {
+      if (done) return;
+      size += c.length;
+      if (size > limit) { done = true; reject(new Error('请求内容过大')); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (done) return; done = true;
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        const body = raw ? JSON.parse(raw) : {};
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('bad body');
+        resolve(body);
+      } catch { reject(new Error('请求格式无效')); }
+    });
+    req.on('error', (e) => { if (!done) { done = true; reject(e); } });
+  });
+}
+
+// Open the OS-native single-file chooser for a combat log. Only the path is
+// returned to the browser; the log itself stays local and is never uploaded.
+function chooseLogFileDialog(initialDir) {
+  if (process.platform !== 'win32') return Promise.resolve({ unsupported: true });
+  const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = '选择 WoW 战斗日志（WoWCombatLog*.txt）'
+$dlg.Filter = 'WoW 战斗日志 (WoWCombatLog*.txt)|WoWCombatLog*.txt'
+$dlg.CheckFileExists = $true
+$dlg.Multiselect = $false
+$init = $env:DSH_WOWLOG_PICK_INIT
+if ($init -and (Test-Path -LiteralPath $init -PathType Container)) { $dlg.InitialDirectory = $init }
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::Out.WriteLine([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($dlg.FileName)))
+}
+`;
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-STA', '-Command', script], {
+        windowsHide: true,
+        env: { ...process.env, DSH_WOWLOG_PICK_INIT: initialDir || '' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (e) { reject(e); return; }
+    let out = ''; let err = ''; let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return; settled = true;
+      try { child.kill(); } catch { /* ignore */ }
+      reject(new Error('文件选择超时，请重试'));
+    }, 10 * 60 * 1000);
+    child.stdout.on('data', (c) => { out += c.toString('utf8').slice(0, 8192); });
+    child.stderr.on('data', (c) => { err = (err + c.toString('utf8')).slice(-2000); });
+    child.on('error', (e) => {
+      if (settled) return; settled = true; clearTimeout(timer);
+      reject(new Error('无法打开系统文件选择框：' + (e && e.message ? e.message : e)));
+    });
+    child.on('close', (code) => {
+      if (settled) return; settled = true; clearTimeout(timer);
+      if (code !== 0) { reject(new Error('系统文件选择框不可用：' + (err.trim().split(/\r?\n/)[0] || ('退出码 ' + code)))); return; }
+      const line = out.trim().split(/\r?\n/).filter(Boolean).pop() || '';
+      if (!line) { resolve({ canceled: true, path: null }); return; }
+      let chosen = '';
+      try { chosen = Buffer.from(line, 'base64').toString('utf8'); } catch { chosen = ''; }
+      resolve(chosen ? { path: chosen } : { canceled: true, path: null });
+    });
+  });
+}
 
 function validLogPath(p) {
   if (typeof p !== 'string' || !p.trim()) return null;
@@ -62,6 +181,7 @@ export function apply(ctx) {
   const logger = (ctx && ctx.logger) || console;
   // 额外日志目录通过环境变量 DSH_WOWLOG_DIRS 提供（多个目录用系统路径分隔符分隔；Windows 为分号）。
   const extraDirs = String(process.env.DSH_WOWLOG_DIRS || '').split(path.delimiter).map((s) => s.trim()).filter(Boolean);
+  let pickerBusy = false;
 
   // Attach one log-wide class/spec profile per player so every fight page uses
   // the same class colour, spec icon and WCL curve target as the latest kill.
@@ -76,7 +196,86 @@ export function apply(ctx) {
     };
   }
 
-  function listAll() { return listLogFiles(extraDirs); }
+  // 日志来源：自动扫描结果 + 用户手动挑选的单个日志文件。手动选择不会关闭自动扫描。
+  function manualStorePath() {
+    const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+    return path.join(home, 'storages', 'dsh-wowlog', 'manual-logs.json');
+  }
+  function pathKey(p) {
+    const v = path.resolve(p);
+    return process.platform === 'win32' ? v.toLowerCase() : v;
+  }
+  function readManualPaths() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(manualStorePath(), 'utf8'));
+      const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.files) ? raw.files : []);
+      const out = []; const seen = new Set();
+      for (const p of list) {
+        const v = validLogPath(p); if (!v) continue;
+        const k = pathKey(v); if (seen.has(k)) continue;
+        seen.add(k); out.push(v);
+      }
+      return out;
+    } catch { return []; }
+  }
+  function writeManualPaths(list) {
+    const file = manualStorePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, files: list }, null, 2), 'utf8');
+    fs.renameSync(tmp, file);
+  }
+  function manualEntry(p) {
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile()) return null;
+      return { path: p, name: path.basename(p), dir: path.dirname(p), size: st.size, mtimeMs: st.mtimeMs, mtimeText: dateTimeText(st.mtimeMs), source: 'manual' };
+    } catch { return null; }
+  }
+  function dateTimeText(ms) {
+    const d = new Date(ms); const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  function listAll() {
+    const listing = listLogFiles(extraDirs);
+    const autoFiles = listing.files.map((f) => ({ ...f, source: 'auto' }));
+    const seen = new Set(autoFiles.map((f) => pathKey(f.path)));
+    const manualFiles = []; const manualMissing = [];
+    for (const p of readManualPaths()) {
+      const entry = manualEntry(p);
+      if (!entry) { manualMissing.push({ path: p, name: path.basename(p), source: 'manual', missing: true }); continue; }
+      if (seen.has(pathKey(p))) continue;
+      seen.add(pathKey(p)); manualFiles.push(entry);
+    }
+    return {
+      ...listing,
+      files: [...autoFiles, ...manualFiles].sort((a, b) => b.mtimeMs - a.mtimeMs),
+      manualFiles: manualFiles.map((f) => f.path),
+      manualMissing,
+    };
+  }
+  function addManualFile(rawPath) {
+    const v = validLogPath(rawPath);
+    if (!v) throw new Error('请选择 WoWCombatLog 开头的 .txt 战斗日志文件');
+    let st;
+    try { st = fs.statSync(v); } catch { throw new Error('找不到日志文件：' + v); }
+    if (!st.isFile()) throw new Error('所选路径不是文件：' + v);
+    const auto = listLogFiles(extraDirs).files.some((f) => pathKey(f.path) === pathKey(v));
+    const paths = readManualPaths();
+    const existing = paths.some((p) => pathKey(p) === pathKey(v));
+    if (!auto && !existing) { paths.push(v); writeManualPaths(paths); }
+    const listing = listAll();
+    const file = listing.files.find((f) => pathKey(f.path) === pathKey(v)) || null;
+    return { file, already: auto || existing, listing };
+  }
+  function removeManualFile(rawPath) {
+    const v = validLogPath(rawPath);
+    if (!v) throw new Error('无效的日志路径');
+    const paths = readManualPaths();
+    const kept = paths.filter((p) => pathKey(p) !== pathKey(v));
+    if (kept.length !== paths.length) writeManualPaths(kept);
+    return { removed: kept.length !== paths.length, listing: listAll() };
+  }
 
   function pickFile(fileArg) {
     if (fileArg) {
@@ -146,7 +345,7 @@ export function apply(ctx) {
     if (s.warnings && s.warnings.length) lines.push('提示：' + s.warnings.join('；'));
     lines.push(`当前查看：${s.seg.isEncounter ? 'Boss 战' : '全部记录'} #${s.seg.id}「${s.seg.name}」 时长 ${clockText(s.seg.durationSec)}${s.seg.isEncounter ? `；结果：${s.seg.success === 1 ? '击杀' : '未击杀/失败'}；团队 ${s.seg.groupSize || '?'} 人` : ''}`);
     if (s.window && s.window.active) lines.push(windowNote(s.window));
-    lines.push(`团队合计：伤害 ${fmt(s.totals.totalDamage)} / 治疗 ${fmt(s.totals.totalHeal)}（过量 ${fmt(s.totals.overheal)}）/ 承伤 ${fmt(s.totals.totalTaken)} / 阵亡 ${s.totals.deaths} 人次。`);
+    lines.push(`团队合计：伤害 ${fmt(s.totals.totalDamage)} / 治疗 ${fmt(s.totals.totalHeal)}（过量 ${fmt(s.totals.overheal)}）/ 承伤 ${fmt(s.totals.totalTaken)} / 阵亡 ${s.totals.deaths} 人次${s.totals.feignDeaths ? `（另识别猎人假死 ${s.totals.feignDeaths} 人次，已从阵亡排除）` : ''}。`);
     if (s.segments.length > 1) {
       lines.push(`发现 ${s.segments.length - 1} 场首领遭遇（#id：名称 时长 结果），用 segment 参数切换；0=全部记录。`);
       lines.push('  ' + s.segments.slice(1).map((g) => `#${g.id} ${g.name} ${clockText(g.durationSec)} ${g.success === 1 ? '击杀' : '失败'}`).join('；').slice(0, 1800));
@@ -156,11 +355,12 @@ export function apply(ctx) {
     if (!s.rows.length) lines.push('（该段没有可归属到玩家的数据）');
     s.rows.slice(0, 25).forEach((r, i) => {
       const main = s.metric === 'heal' ? `${fmt(r.heal)} 治疗，HPS ${fmt(r.hps)}，过量 ${fmt(r.overheal)}` : s.metric === 'taken' ? `${fmt(r.taken)} 承伤，DTPS ${fmt(r.dtps)}` : `${fmt(r.damage)} 伤害，DPS ${fmt(r.dps)}`;
-      lines.push(`${String(i + 1).padStart(2)}. ${r.name}  ${main}；HPS ${fmt(r.hps)}；阵亡 ${r.deaths}；暴击率 ${r.critPct}%；打断 ${r.interrupts}；驱散 ${r.dispels}`);
+      lines.push(`${String(i + 1).padStart(2)}. ${r.name}  ${main}；HPS ${fmt(r.hps)}；阵亡 ${r.deaths}${r.feignDeaths ? `（另识别假死 ${r.feignDeaths} 次，不计阵亡）` : ''}；暴击率 ${r.critPct}%；打断 ${r.interrupts}；驱散 ${r.dispels}`);
     });
     lines.push('\n团队伤害技能构成：' + s.abilities.damage.slice(0, Math.max(5, Math.min(10, s.abilities.damage.length))).map((a) => `${a.name} ${fmt(a.total)}(${a.pct}%)`).join('、'));
     if (s.abilities.heal.length) lines.push('团队治疗技能构成：' + s.abilities.heal.slice(0, 8).map((a) => `${a.name} ${fmt(a.total)}(${a.pct}%)`).join('、'));
     if (s.deaths.length) lines.push('阵亡时间线：' + s.deaths.slice(0, 15).map((d) => `+${clockText(d.rel)} ${d.name}`).join('；'));
+    if (s.feigns && s.feigns.length) lines.push('猎人假死（有本人恢复施法证据、无复活记录，不计阵亡）：' + s.feigns.slice(0, 15).map((d) => `+${clockText(d.rel)} ${d.name}（+${((d.evidence && d.evidence.activeAfterMs || 0) / 1000).toFixed(1)}s 后恢复施法「${d.evidence && d.evidence.resumedSpell || '?'}」）`).join('；'));
     if (s.events.some((e) => e.type === 'interrupt' || e.type === 'dispel')) {
       lines.push('关键操作：' + s.events.filter((e) => e.type === 'interrupt' || e.type === 'dispel').slice(0, 10).map((e) => `+${clockText(e.rel)} ${e.srcName} ${e.type === 'interrupt' ? '打断' : '驱散'} ${e.spell || ''}`).join('；'));
     }
@@ -173,7 +373,7 @@ export function apply(ctx) {
     if (d.window && d.window.active) lines.push(windowNote(d.window));
     lines.push(`伤害 ${fmt(p.damage)}（DPS ${fmt(p.dps)}，最高单击 ${fmt(d.maxHit)}，暴击率 ${d.damageCritPct}%，过量击杀 ${fmt(d.overkill)}）`);
     lines.push(`治疗 ${fmt(p.heal)}（HPS ${fmt(p.hps)}，过量 ${fmt(p.overheal)}，治疗暴击率 ${d.healCritPct}%）`);
-    lines.push(`承伤 ${fmt(p.taken)}（DTPS ${fmt(p.dtps)}，最高一击 ${fmt(d.takenMax)}）；阵亡 ${p.deaths}；打断 ${p.interrupts}；驱散 ${p.dispels}；施法成功 ${p.casts} 次；活跃时长 ${p.activeSec}s`);
+    lines.push(`承伤 ${fmt(p.taken)}（DTPS ${fmt(p.dtps)}，最高一击 ${fmt(d.takenMax)}）；阵亡 ${p.deaths}${p.feignDeaths ? `（另识别假死 ${p.feignDeaths} 次，不计阵亡）` : ''}；打断 ${p.interrupts}；驱散 ${p.dispels}；施法成功 ${p.casts} 次；活跃时长 ${p.activeSec}s`);
     const section = (title, arr, n = 10) => {
       lines.push('\n## ' + title);
       if (!arr.length) { lines.push('（无）'); return; }
@@ -182,6 +382,13 @@ export function apply(ctx) {
     section('伤害技能构成', d.damage, 12);
     section('治疗技能构成', d.heal, 10);
     section('承伤构成', d.taken, 10);
+    const shareLine = (title, arr, note) => {
+      if (!arr || !arr.length) return;
+      lines.push(`\n## ${title}${note ? '（' + note + '）' : ''}`);
+      arr.slice(0, 10).forEach((a, i) => lines.push(`${i + 1}. ${a.name}  ${fmt(a.total)}（${a.pct}%）  命中 ${a.hits} 次`));
+    };
+    shareLine('伤害输出目标占比', d.targets && d.targets.damage, '有效伤害，按目标合并同名单位');
+    shareLine('治疗目标占比', d.targets && d.targets.heal, '有效治疗与护盾吸收，按实际受治疗/保护的目标归集');
     lines.push('\n## 施法成功次数'); lines.push(d.casts.slice(0, 12).map((c) => `${c.name} ${c.casts}`).join('、') || '（无）');
     lines.push('\n## 光环覆盖（目标为玩家，按战斗时长占比）');
     const buffs = d.auras.filter((a) => a.type === 'BUFF'); const debuffs = d.auras.filter((a) => a.type !== 'BUFF');
@@ -191,28 +398,43 @@ export function apply(ctx) {
     if (d.dispelAb.length) lines.push('驱散效果：' + d.dispelAb.map((x) => `${x.name}×${x.count}`).join('、'));
     if (d.events.length) {
       lines.push('\n## 相关关键事件');
-      d.events.slice(-20).forEach((e) => lines.push(`+${clockText(e.rel)} [${e.clock}] ${e.type === 'death' ? `${e.srcName} 阵亡` : e.type === 'interrupt' ? `${e.srcName} 用 ${e.by} 打断 ${e.dstName} 的 ${e.spell}` : e.type === 'dispel' ? `${e.srcName} 用 ${e.by} 驱散 ${e.dstName} 的 ${e.spell}` : `${e.type} ${e.name || ''}`}`));
+      d.events.slice(-20).forEach((e) => lines.push(`+${clockText(e.rel)} [${e.clock}] ${e.type === 'death' ? `${e.srcName} 阵亡` : e.type === 'feign' ? `${e.srcName} 假死（不计阵亡）` : e.type === 'interrupt' ? `${e.srcName} 用 ${e.by} 打断 ${e.dstName} 的 ${e.spell}` : e.type === 'dispel' ? `${e.srcName} 用 ${e.by} 驱散 ${e.dstName} 的 ${e.spell}` : `${e.type} ${e.name || ''}`}`));
     }
     return lines.join('\n');
   }
 
   function renderDeathText(d) {
     const r = d.recap; const lines = [];
-    lines.push(`# 阵亡回放：${d.death.name} · ${d.seg.isEncounter ? 'Boss战' : '全部记录'} #${d.seg.id}「${d.seg.name}」`);
-    lines.push(`第 ${d.index + 1}/${d.total} 次阵亡（${d.scope === 'player' ? '该玩家' : '本段'}），死于战斗第 ${clockText(d.death.rel)} / ${d.death.clock}。回放窗口：死亡前 ${r.windowSec}s（实际覆盖 ${r.actualSec}s）。`);
+    const feign = d.death.kind === 'feign';
+    const before = feign ? '倒地前' : '死亡前';
+    lines.push(feign
+      ? `# 假死回放（不计阵亡）：${d.death.name} · ${d.seg.isEncounter ? 'Boss战' : '全部记录'} #${d.seg.id}「${d.seg.name}」`
+      : `# 阵亡回放：${d.death.name} · ${d.seg.isEncounter ? 'Boss战' : '全部记录'} #${d.seg.id}「${d.seg.name}」`);
+    lines.push(feign
+      ? `第 ${d.index + 1}/${d.total} 次假死记录（${d.scope === 'player' ? '该玩家' : '本段'}），于战斗第 ${clockText(d.death.rel)} / ${d.death.clock} 出现 UNIT_DIED。回放窗口：倒地前 ${r.windowSec}s（实际覆盖 ${r.actualSec}s）。`
+      : `第 ${d.index + 1}/${d.total} 次阵亡（${d.scope === 'player' ? '该玩家' : '本段'}），死于战斗第 ${clockText(d.death.rel)} / ${d.death.clock}。回放窗口：死亡前 ${r.windowSec}s（实际覆盖 ${r.actualSec}s）。`);
+    if (feign) {
+      const e = d.death.evidence || {};
+      lines.push(`识别结论：猎人假死，不计入真实阵亡。依据：整份日志职业指纹为猎人（${e.classConfidence === 'high' ? '高' : e.classConfidence === 'medium' ? '中' : '低'}置信）；倒地后 ${((e.activeAfterMs || 0) / 1000).toFixed(2)}s 本人重新施法成功「${e.resumedSpell || '?'}」（同场后续共 ${e.postDeathCasts || 0} 次）；倒地至恢复施法前未发现 SPELL_RESURRECT 或复活类光环。`);
+      if ((e.postDeathTakenTotal || 0) > 0) lines.push(`旁证：UNIT_DIED 之后到首次恢复施法前还记录到 ${e.postDeathTakenHits} 次承伤、共 ${fmt(e.postDeathTakenTotal)}——假死期间可以继续吃场地/持续伤害，因此没有把“无承伤”作为硬门槛；本人恢复施法是无复活记录下的主动行为证据。`);
+    }
     if (r.killingBlow) {
       const k = r.killingBlow;
-      lines.push(`致命一击（死亡前最后一条承伤）：${k.srcName || '未知来源'} 的「${k.spell}」 ${fmt(k.amount)}${k.crit ? '（暴击）' : ''}，发生于 ${Math.abs(k.rel).toFixed(1)} 秒前。`);
+      lines.push(feign
+        ? `倒地前最后一条承伤（不是致命一击）：${k.srcName || '未知来源'} 的「${k.spell}」 ${fmt(k.amount)}${k.crit ? '（暴击）' : ''}，发生于 ${Math.abs(k.rel).toFixed(1)} 秒前。`
+        : `致命一击（死亡前最后一条承伤）：${k.srcName || '未知来源'} 的「${k.spell}」 ${fmt(k.amount)}${k.crit ? '（暴击）' : ''}，发生于 ${Math.abs(k.rel).toFixed(1)} 秒前。`);
     } else {
-      lines.push('致命一击：死亡前 15 秒内没有直接承伤记录（可能死于无来源/环境伤害，或日志缺字段）。');
+      lines.push(feign
+        ? '倒地前 15 秒内没有直接承伤记录；这不影响假死判定（判定依据是后续主动施法和无复活记录）。'
+        : '致命一击：死亡前 15 秒内没有直接承伤记录（可能死于无来源/环境伤害，或日志缺字段）。');
     }
     if (r.lastHeal) {
       const l = r.lastHeal;
       lines.push(`最后一次受到治疗：${l.srcName || '未知治疗者'} 的「${l.spell}」 +${fmt(l.amount)}${l.overheal ? `（过量 ${fmt(l.overheal)}）` : ''}，发生于 ${Math.abs(l.rel).toFixed(1)} 秒前。`);
     } else {
-      lines.push('最后治疗：死亡前 15 秒内未受到直接治疗。');
+      lines.push(`最后治疗：${before} 15 秒内未受到直接治疗。`);
     }
-    lines.push(`\n死亡前 ${r.windowSec}s 合计：承伤 ${fmt(r.taken.total)}（${r.taken.hits} 次） / 受疗 ${fmt(r.healing.total)}（${r.healing.hits} 次，过量 ${fmt(r.healing.overheal)}） / 施法 ${r.casts.length} 次。`);
+    lines.push(`\n${before} ${r.windowSec}s 合计：承伤 ${fmt(r.taken.total)}（${r.taken.hits} 次） / 受疗 ${fmt(r.healing.total)}（${r.healing.hits} 次，过量 ${fmt(r.healing.overheal)}） / 施法 ${r.casts.length} 次。`);
     const section = (title, arr) => {
       lines.push('\n## ' + title);
       if (!arr.length) { lines.push('（无）'); return; }
@@ -220,8 +442,8 @@ export function apply(ctx) {
     };
     section('承伤构成（按技能）', r.taken.abilities);
     section('受疗构成（按来源）', r.healing.abilities);
-    if (r.casts.length) lines.push('\n## 死亡前施法\n' + r.casts.map((c) => `${Math.abs(c.rel).toFixed(1)}s前 ${c.spell}`).join('、'));
-    lines.push('\n## 时间线（死亡前 → 由早到晚）');
+    if (r.casts.length) lines.push(`\n## ${before}施法\n` + r.casts.map((c) => `${Math.abs(c.rel).toFixed(1)}s前 ${c.spell}`).join('、'));
+    lines.push(`\n## 时间线（${before} → 由早到晚）`);
     if (!r.timeline.length) lines.push('（窗口内没有可回放事件）');
     for (const e of r.timeline.slice(-80)) {
       if (e.kind === 'damage') lines.push(`${e.rel >= 0 ? '+' : ''}${e.rel.toFixed(1)}s 承伤  ${e.srcName || '未知来源'}「${e.spell}」→ ${d.death.name} ${fmt(e.amount)}${e.crit ? '（暴击）' : ''}`);
@@ -295,17 +517,18 @@ export function apply(ctx) {
 
   tools.push({
     name: 'wowlog_list',
-    description: '列出本机找到的《魔兽世界》战斗日志文件（WoWCombatLog*.txt），按修改时间倒序。用于开始分析前确认有哪些日志。',
+    description: '列出本机找到的《魔兽世界》战斗日志文件（WoWCombatLog*.txt），按修改时间倒序。自动扫描默认/DSH_WOWLOG_DIRS 目录，并合并用户在插件工作台手动选择的日志（标为[手动]，持久保存）；手动选择不会关闭自动扫描。用于开始分析前确认有哪些日志。',
     parameters: { type: 'object', additionalProperties: false, properties: {} },
     output: {
-      schema: { type: 'object', properties: { ok: { type: 'boolean' }, dirs: { type: 'array', items: { type: 'string' } }, files: { type: 'array', items: { type: 'object' } } } },
+      schema: { type: 'object', properties: { ok: { type: 'boolean' }, dirs: { type: 'array', items: { type: 'string' } }, files: { type: 'array', items: { type: 'object' } }, manualFiles: { type: 'array', items: { type: 'string' } }, manualMissing: { type: 'array', items: { type: 'object' } } } },
       render: (_a, v) => [{ type: 'text', text: v.text || '' }],
     },
     async execute() {
-      const { dirs, files } = listAll();
-      const lines = ['扫描目录：', ...(dirs.length ? dirs.map((d) => '  ' + d) : ['  （无）']), '', `找到 ${files.length} 个日志：`];
-      files.slice(0, 30).forEach((f, i) => lines.push(`${i + 1}. ${f.name}  ${(f.size / 1048576).toFixed(1)}MB  修改 ${f.mtimeText}  ${f.path}`));
-      return { ok: true, dirs, files, text: lines.join('\n') };
+      const { dirs, files, manualFiles, manualMissing } = listAll();
+      const lines = ['扫描目录：', ...(dirs.length ? dirs.map((d) => '  ' + d) : ['  （无）']), '', `找到 ${files.length} 个日志${manualFiles.length ? `（含手动选择 ${manualFiles.length} 个）` : ''}：`];
+      files.slice(0, 30).forEach((f, i) => lines.push(`${i + 1}. ${f.source === 'manual' ? '[手动] ' : ''}${f.name}  ${(f.size / 1048576).toFixed(1)}MB  修改 ${f.mtimeText}  ${f.path}`));
+      if (manualMissing.length) lines.push('', '以下手动日志当前找不到（可用移除按钮清理记录）：', ...manualMissing.map((m) => '  ' + m.path));
+      return { ok: true, dirs, files, manualFiles, manualMissing, text: lines.join('\n') };
     },
   });
 
@@ -338,7 +561,7 @@ export function apply(ctx) {
 
   tools.push({
     name: 'wowlog_player',
-    description: '分析某场 Boss 战/全部记录中一个玩家的细节：伤害与治疗技能构成、承伤、暴击/平均/最高、施法次数、BUFF/DEBUFF 覆盖率、打断驱散目标与相关关键事件。支持 from/to 秒级时间窗（相对战斗段开始）只统计选区，DPS/HPS/DTPS 与图表按选区重算。player 可传角色名的一部分或 GUID。',
+    description: '分析某场 Boss 战/全部记录中一个玩家的细节：伤害与治疗技能构成、伤害输出目标占比、治疗目标占比、承伤、暴击/平均/最高、施法次数、BUFF/DEBUFF 覆盖率、打断驱散目标与相关关键事件。伤害输出目标按有效伤害且只统计敌方目标；治疗目标按有效治疗与护盾吸收归到实际受治疗/保护的目标。支持 from/to 秒级时间窗（相对战斗段开始）只统计选区，DPS/HPS/DTPS、技能与目标占比按选区重算。player 可传角色名的一部分或 GUID。',
     parameters: {
       type: 'object', additionalProperties: false, required: ['player'],
       properties: {
@@ -365,12 +588,12 @@ export function apply(ctx) {
 
   tools.push({
     name: 'wowlog_events',
-    description: '按条件查询一场战斗中的关键事件时间线（阵亡、打断、驱散、首领开始/结束）。可按 type、player、关键词 q、以及 from/to 秒级时间窗（相对战斗段开始）过滤；返回相对秒数与时钟时间。',
+    description: '按条件查询一场战斗中的关键事件时间线（真实阵亡、猎人假死、打断、驱散、首领开始/结束）。假死（type=feign）是猎人倒地后有本人恢复施法且无复活记录的识别结果，已从真实阵亡统计排除。可按 type、player、关键词 q、以及 from/to 秒级时间窗（相对战斗段开始）过滤；返回相对秒数与时钟时间。',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
         file: { type: 'string' }, segment: { type: 'string' },
-        type: { type: 'string', enum: ['all', 'death', 'interrupt', 'dispel', 'encounter_start', 'encounter_end'], description: '事件类型（默认 all）' },
+        type: { type: 'string', enum: ['all', 'death', 'feign', 'interrupt', 'dispel', 'encounter_start', 'encounter_end'], description: '事件类型（默认 all）；death=真实阵亡，feign=识别出的猎人假死' },
         player: { type: 'string', description: '角色名或 GUID，过滤该玩家参与的事件' },
         q: { type: 'string', description: '在技能名/角色名中搜索的关键词' },
         limit: { type: 'integer', minimum: 1, maximum: 200, description: '最多返回条数（默认 40）' },
@@ -388,9 +611,10 @@ export function apply(ctx) {
       const win = resolveWindow(model.segments[segId], args?.from, args?.to);
       const list = matchEvents(model, segId, args || {});
       const limit = Math.min(200, Math.max(1, Number(args?.limit) || 40));
-      const label = { death: '阵亡', interrupt: '打断', dispel: '驱散', encounter_start: '首领战开始', encounter_end: '首领战结束' };
+      const label = { death: '阵亡', feign: '假死（不计阵亡）', interrupt: '打断', dispel: '驱散', encounter_start: '首领战开始', encounter_end: '首领战结束' };
       const lines = list.slice(0, limit).map((e) => {
         if (e.type === 'death') return `[+${clockText(e.rel)} ${e.clock}] 阵亡 ${e.srcName}`;
+        if (e.type === 'feign') return `[+${clockText(e.rel)} ${e.clock}] 假死（不计阵亡） ${e.srcName}`;
         if (e.type === 'interrupt') return `[+${clockText(e.rel)} ${e.clock}] ${e.srcName} 用「${e.by}」打断 ${e.dstName} 的「${e.spell}」`;
         if (e.type === 'dispel') return `[+${clockText(e.rel)} ${e.clock}] ${e.srcName} 用「${e.by}」驱散 ${e.dstName} 的「${e.spell}」`;
         return `[+${clockText(e.rel)} ${e.clock}] ${label[e.type] || e.type} ${e.name || ''}${e.success !== undefined && e.success !== null ? '（' + (e.success === 1 || e.success === '1' ? '击杀' : '失败') + '）' : ''}`;
@@ -402,14 +626,15 @@ export function apply(ctx) {
 
   tools.push({
     name: 'wowlog_death',
-    description: '阵亡回放：还原一名玩家死亡前 15 秒的最后一击、承伤构成、受到的治疗、施法，以及可逐事件回放的伤害/治疗/施法时间线。player 可省略，此时列出该段所有阵亡供进一步指定。death 是该玩家（或全段）第几次阵亡，从 1 开始，默认 1。',
+    description: '阵亡/假死回放：还原一名玩家倒地前 15 秒的最后承伤、承伤构成、受疗、施法及可逐事件回放的时间线。自动区分真实阵亡与猎人假死：职业指纹为猎人、倒地 0.5 秒后本人重新施法成功且此前没有 SPELL_RESURRECT/复活类光环的记录标为假死（feign），从阵亡统计排除；没有恢复施法证据或发现复活的保持真实阵亡。默认 kind=death 只回放真实阵亡；kind=feign 回放假死；kind=all 按混合时间顺序回放。death 是该玩家（或所选 kind 列表）第几条，从 1 开始；player 可省略，此时分别列出真实阵亡与假死供指定。',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
         player: { type: 'string', description: '角色名（支持唯一子串）或 GUID；省略时返回本段阵亡名单概览' },
         file: { type: 'string', description: '日志路径；省略用最新日志' },
         segment: { type: 'string', description: '#id / "all" / "auto"' },
-        death: { type: 'integer', minimum: 1, maximum: 500, description: '第几次阵亡（从 1 开始，默认 1；指定 player 时按该玩家计数）' },
+        death: { type: 'integer', minimum: 1, maximum: 500, description: '所选 kind 列表里的第几条（从 1 开始，默认 1；指定 player 时按该玩家计数）' },
+        kind: { type: 'string', enum: ['death', 'feign', 'all'], description: 'death=真实阵亡（默认）；feign=猎人假死；all=真实阵亡与假死混排' },
       },
     },
     output: {
@@ -420,19 +645,31 @@ export function apply(ctx) {
       const model = await ensureModel(args?.file);
       const segId = segIdOf(model, args?.segment);
       const order = Math.max(1, Number(args?.death) || 1) - 1;
+      const kind = ['death', 'feign', 'all'].includes(args?.kind) ? args.kind : 'death';
       if (!args?.player) {
         const sg = model.segments[segId];
-        const list = sg.deaths.slice().sort((a, b) => a.t - b.t);
+        const all = sg.deaths.slice().sort((a, b) => a.t - b.t || a.id - b.id);
+        const real = all.filter((d) => d.kind !== 'feign');
+        const fake = all.filter((d) => d.kind === 'feign');
         const start = sg.start ?? 0;
-        const lines = [`# 阵亡名单：${sg.isEncounter ? 'Boss战' : '全部记录'} #${segId}「${sg.name}」共 ${list.length} 人次`];
-        list.forEach((d, i) => lines.push(`${i + 1}. ${clockText((d.t - start) / 1000)} ${d.name}${d.recap && d.recap.killingBlow ? `  最后承伤：${d.recap.killingBlow.srcName || '?'}「${d.recap.killingBlow.spell}」${fmt(d.recap.killingBlow.amount)}` : ''}`));
-        if (!list.length) lines.push('（本段没有阵亡记录）');
-        lines.push('用 player 指定角色名即可回放该玩家的阵亡。');
-        return { ok: true, segId, count: list.length, text: lines.join('\n') };
+        const lines = [`# 倒地名单：${sg.isEncounter ? 'Boss战' : '全部记录'} #${segId}「${sg.name}」真实阵亡 ${real.length} 人次；猎人假死 ${fake.length} 人次（已从阵亡排除）`];
+        lines.push('\n## 真实阵亡');
+        if (real.length) real.forEach((d, i) => lines.push(`${i + 1}. +${clockText((d.t - start) / 1000)} ${d.name}${d.resurrected ? '（有复活记录）' : ''}${d.recap && d.recap.killingBlow ? `  最后承伤：${d.recap.killingBlow.srcName || '?'}「${d.recap.killingBlow.spell}」${fmt(d.recap.killingBlow.amount)}` : ''}`));
+        else lines.push('（本段没有真实阵亡）');
+        if (fake.length) {
+          lines.push('\n## 猎人假死（本人恢复施法、无复活记录；不计阵亡）');
+          fake.forEach((d, i) => {
+            const e = d.evidence || {};
+            lines.push(`${i + 1}. +${clockText((d.t - start) / 1000)} ${d.name}  倒地后 ${((e.activeAfterMs || 0) / 1000).toFixed(2)}s 本人恢复施法「${e.resumedSpell || '?'}」；同场后续成功施法 ${e.postDeathCasts || 0} 次；倒地到首次施法间承伤 ${fmt(e.postDeathTakenTotal || 0)}（${e.postDeathTakenHits || 0} 次，有承伤不否定假死）`);
+          });
+        }
+        lines.push('\n用 player 指定角色名即可回放。默认只认真实阵亡；看假死传 kind=feign，按混排序号查传 kind=all。');
+        const pub = (d) => ({ t: d.t, guid: d.guid, name: d.name, rel: Math.round(((d.t - start) / 1000) * 10) / 10, clock: new Date(d.t).toISOString().slice(11, 19), kind: d.kind || 'death', ...(d.kind === 'feign' ? { evidence: d.evidence || null } : {}) });
+        return { ok: true, segId, count: real.length, feignCount: fake.length, deaths: real.map(pub), feigns: fake.map(pub), text: lines.join('\n') };
       }
       const p = resolvePlayer(model, segId, args.player);
-      const d = buildDeath(model, segId, order, p.guid);
-      return { ok: true, text: renderDeathText(d), death: d };
+      const d = buildDeath(model, segId, order, p.guid, kind);
+      return { ok: true, text: renderDeathText(d), death: d, kind, count: d.total };
     },
   });
 
@@ -533,6 +770,46 @@ export function apply(ctx) {
       },
     },
     {
+      path: `${API}/logs/pick`, handler: async (req, res) => {
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '仅支持 POST' });
+        if (pickerBusy) return sendJson(res, 409, { ok: false, error: '已经打开了一个文件选择框，请先完成或取消它' });
+        pickerBusy = true;
+        try {
+          const latest = listAll().files[0];
+          const result = await chooseLogFileDialog(latest && latest.dir ? latest.dir : '');
+          if (result.unsupported) {
+            sendJson(res, 200, { ok: true, unsupported: true, message: '当前系统不支持调用文件选择框，请直接把日志的完整路径粘贴到下方输入框。' });
+            return;
+          }
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (e) {
+          sendJson(res, 503, { ok: false, error: e && e.message ? e.message : String(e) });
+        } finally { pickerBusy = false; }
+      },
+    },
+    {
+      path: `${API}/logs/manual`, handler: async (req, res) => {
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '仅支持 POST' });
+        try {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, { ok: true, ...addManualFile(body.path) });
+        } catch (e) {
+          sendJson(res, 400, { ok: false, error: e && e.message ? e.message : String(e) });
+        }
+      },
+    },
+    {
+      path: `${API}/logs/manual/remove`, handler: async (req, res) => {
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '仅支持 POST' });
+        try {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, { ok: true, ...removeManualFile(body.path) });
+        } catch (e) {
+          sendJson(res, 400, { ok: false, error: e && e.message ? e.message : String(e) });
+        }
+      },
+    },
+    {
       path: `${API}/summary`, handler: async (req, res) => {
         const q = query(req);
         const model = await ensureModel(q.get('file'));
@@ -577,7 +854,7 @@ export function apply(ctx) {
         if (q.get('guid')) guid = resolvePlayer(model, seg, q.get('guid')).guid;
         else if (q.get('player')) guid = resolvePlayer(model, seg, q.get('player')).guid;
         const idx = Math.max(0, Math.floor(Number(q.get('index')) || 0));
-        sendJson(res, 200, buildDeath(model, seg, idx, guid));
+        sendJson(res, 200, buildDeath(model, seg, idx, guid, q.get('kind') || 'death'));
       },
     },
     {
@@ -617,6 +894,15 @@ export function apply(ctx) {
         // Read-only with respect to WCL: serves the frozen result, or starts/reports
         // the same log-wide job that /summary already uses. Never blocks on network.
         sendJson(res, 200, { ...buildWclOverview(model), fileName: model.fileName || '' });
+      },
+    },
+    {
+      path: `${API}/spell-meta`, handler: (req, res) => {
+        const q = query(req);
+        const seen = new Set();
+        const ids = String(q.get('ids') || '').split(',').map((s) => Number(s.trim()))
+          .filter((n) => Number.isInteger(n) && n > 0 && !seen.has(n) && seen.add(n)).slice(0, 200);
+        sendJson(res, 200, { ok: true, ...spellMetaFor(ids) });
       },
     },
   ];

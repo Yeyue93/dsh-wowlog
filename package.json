@@ -1,7 +1,7 @@
 {
   "name": "dsh-wowlog",
-  "version": "0.15.4",
-  "description": "WoW 战斗日志工作台：在本机解析 WoWCombatLog，提供 WCL 风格的伤害/治疗/承伤排行、技能构成、玩家详情、15 秒阵亡回放、时间轴选区、双日志对比、全日志参考分总览与 AI 日志助手。",
+  "version": "0.15.9",
+  "description": "WoW 战斗日志工作台（DSH 插件）：在本机解析 WoWCombatLog，提供 WCL 风格的伤害/治疗/承伤排行、技能构成与图标说明、伤害输出/治疗目标占比、真实阵亡 15 秒回放、时间轴选区、双日志对比、全日志参考分总览与 AI 日志助手。",
   "license": "MIT",
   "repository": {
     "type": "git",
