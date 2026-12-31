@@ -885,6 +885,27 @@ export function publicWindow(win) {
   };
 }
 
+// 一场首领战真正接收事件的右边界是 ENCOUNTER_END 的时间戳；ENCOUNTER_END 携带的时长字段
+// 与起止时间戳可能相差几毫秒。若用「开始 + 时长」截取 rawEvents，会把战斗结束后的日志事件
+// 算进时间窗和敌方目标汇总；因此事件归属始终以 seg.end 为准（缺失时才退回开始 + 时长）。
+function encounterEventEnd(seg) {
+  const start = seg.start ?? 0;
+  return Math.max(start, seg.end ?? (start + Math.max(0, seg.durationMs ?? 0)));
+}
+
+// 与整场 seg.players 的记账边界保持一致：窗口内部右端半开，只有抵达整场末尾的选区
+// 才包含末尾事件，避免相邻选区在分界线上重复计数。
+function rawWindowLimits(seg, win) {
+  const start = seg.start ?? 0;
+  const eventEndMs = encounterEventEnd(seg);
+  const includesRightEdge = win.toMs >= start + Math.max(0, seg.durationMs ?? 0) - 0.5;
+  return {
+    fromMs: win.fromMs,
+    toMs: includesRightEdge ? eventEndMs : Math.min(win.toMs, eventEndMs),
+    includesRightEdge,
+  };
+}
+
 /** 整场时间轴：按自动桶宽汇总团队每秒伤害 / 治疗 / 承伤，并附阵亡标记。 */
 function buildTimeline(seg) {
   const durationSec = Math.max(0, (seg.durationMs ?? 0) / 1000);
@@ -936,12 +957,12 @@ function aggregateWindow(model, seg, win) {
   const getP = (guid) => ensureWindowPlayer(players, model, seg, guid);
   // 窗口事件按半开区间 [fromMs, toMs) 归属；只有右端抵达战斗段末尾时才包含末尾事件。
   // 这样相邻选区不会在边界上重复计数，连续选区可以加回整场。
-  const endMs = start + Math.max(0, seg.durationMs ?? 0);
-  const includesRightEdge = win.toMs >= endMs - 0.5;
+  const limits = rawWindowLimits(seg, win);
+  const includesRightEdge = limits.includesRightEdge;
   for (const ev of raw) {
     if (ev.t < start) continue;
-    if (ev.t > win.toMs) break;
-    if (ev.t >= win.toMs && !(includesRightEdge && ev.t <= win.toMs)) continue;
+    if (ev.t > limits.toMs) break;
+    if (ev.t >= limits.toMs && !includesRightEdge) continue;
     if (ev.k === EV_AURA) {
       const p = getP(ev.dst);
       const key = ev.id + '|' + ev.ty;
@@ -1124,6 +1145,9 @@ export function buildSummary(model, segId = 0, metric = 'damage', top = 12, from
   });
   return {
     ok: true,
+    available: true,
+    focus: { kind: 'all', key: 'all', label: '全部来源' },
+    sourceOptions: buildSourceOptions(model, seg),
     file: model.file, fileName: model.fileName, size: model.size, mtimeMs: model.mtimeMs,
     header: model.header, warnings: model.warnings,
     parse: { totalLines: model.totalLines, eventCount: model.eventCount, loadMs: model.loadMs, players: model.players.size, segments: model.segments.length },
@@ -1142,6 +1166,165 @@ export function buildSummary(model, segId = 0, metric = 'damage', top = 12, from
     events: keyEvents.slice(0, 800),
     keys: { damage: keyEvents.length, deaths: rawDeaths.length, feigns: rawFeigns.length },
   };
+}
+
+// 本场来源：友方来自已识别玩家；敌方只取玩家/宠物对敌对目标造成的有效伤害。
+// 敌我归属沿用主账目的 src/dst：对敌对目标出手时 src=己方 owner GUID、dst=''、tgid=目标 GUID。
+export function buildSourceOptions(model, seg) {
+  const dur = Math.max((seg.durationMs ?? 0) / 1000, 0.001);
+  const segStart = seg.start ?? 0, segEnd = encounterEventEnd(seg);
+  const friends = [...seg.players.values()]
+    .filter((p) => p.guid && (p.name || '').trim())
+    .map((p) => ({
+      key: p.guid, name: p.name, label: p.name,
+      damage: Math.round(p.damage || 0), heal: Math.round(p.heal || 0), taken: Math.round(p.taken || 0),
+      dps: Math.round((p.damage || 0) / dur), hps: Math.round((p.heal || 0) / dur), dtps: Math.round((p.taken || 0) / dur),
+      deaths: p.deaths || 0, feignDeaths: p.feignDeaths || 0,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.key.localeCompare(b.key));
+  const enemyMap = new Map();
+  for (const ev of (model.segments[0] && model.segments[0].rawEvents) || []) {
+    if (ev.t < segStart || ev.t > segEnd) continue; // 只归集当前这一场首领战，不混整份日志的其他场次
+    if (ev.k !== EV_DAMAGE || !(ev.a > 0) || !ev.src || ev.dst) continue;
+    // 同一个单场首领战里同名怪（不同 actor GUID / 重新召唤）合并成一个来源选项；没有名字时才退回 GUID。
+    const rawName = String(ev.tname || '').trim();
+    const targetGuid = String(ev.tgid || '');
+    const key = rawName ? ('name:' + rawName) : (targetGuid ? ('guid:' + targetGuid) : '');
+    if (!key) continue;
+    let e = enemyMap.get(key);
+    if (!e) {
+      e = { key, name: rawName || targetGuid || '未知目标', total: 0, hits: 0, crits: 0, maxHit: 0, guids: new Set() };
+      enemyMap.set(key, e);
+    }
+    if (targetGuid) e.guids.add(targetGuid);
+    e.total += ev.a;
+    e.hits += 1;
+    e.crits += ev.c ? 1 : 0;
+    e.maxHit = Math.max(e.maxHit, ev.a);
+  }
+  const allEnemyDamage = [...enemyMap.values()].reduce((s, e) => s + e.total, 0);
+  const enemies = [...enemyMap.values()]
+    .filter((e) => e.total > 0)
+    .map((e) => ({
+      key: e.key, name: e.name, label: e.name,
+      total: Math.round(e.total), hits: e.hits, crits: e.crits, maxHit: Math.round(e.maxHit),
+      critPct: e.hits ? Math.round((e.crits / e.hits) * 1000) / 10 : 0,
+      share: allEnemyDamage > 0 ? Math.round((e.total / allEnemyDamage) * 1000) / 10 : 0,
+      instances: Math.max(1, e.guids.size),
+      guids: [...e.guids],
+    }))
+    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, 'zh-CN'));
+  return { friends, enemies };
+}
+
+function focusUnavailable(model, segId, metric, fromSec, toSec, base, focus, detail) {
+  const seg = model.segments[segId];
+  const win = resolveWindow(seg, fromSec, toSec);
+  const dur = win ? win.durationSec : (seg.durationMs ?? 0) / 1000;
+  const empty = { bucketSec: Math.max(1, Math.ceil(dur / 300)), durationSec: dur, damage: [], heal: [], taken: [], totals: {}, deaths: [] };
+  return {
+    ...base, available: false, focus: focus || { kind: 'all', key: 'all', label: '全部来源' },
+    unavailableMessage: '此项选择无数据参考',
+    unavailableDetail: detail || '当前战斗段、时间选区与指标下没有可归纳的记录。',
+    rows: [], timeline: empty, events: [], deaths: [], feigns: [],
+    totals: { damage: 0, heal: 0, overheal: 0, taken: 0, absorbed: 0, takenAbsorbed: 0, deaths: 0, feignDeaths: 0, totalDamage: 0, totalHeal: 0, totalTaken: 0 },
+    abilities: { damage: [], heal: [], taken: [] }, takenBreakdown: {},
+    keys: { damage: 0, deaths: 0, feigns: 0 },
+  };
+}
+
+// `focus` 字符串：all | friend:<GUID> | enemy:<目标 key>。失败只返回明确空态，不构造占位数据。
+export function buildFocusSummary(model, segId = 0, metric = 'damage', top = 12, fromSec, toSec, focus = 'all') {
+  const seg = model.segments[segId];
+  if (!seg) throw new Error('不存在的战斗段: ' + segId);
+  const win = resolveWindow(seg, fromSec, toSec);
+  const f = String(focus || 'all');
+  if (f === 'all') return buildSummary(model, segId, metric, top, fromSec, toSec);
+  const base = buildSummary(model, segId, metric, top, fromSec, toSec);
+  const sep = f.indexOf(':');
+  const kind = sep > 0 ? f.slice(0, sep) : '';
+  let key = '';
+  try { key = decodeURIComponent(f.slice(sep + 1)); } catch { key = f.slice(sep + 1); }
+  const dur = win ? win.durationSec : (seg.durationMs ?? 0) / 1000;
+  if (kind === 'friend') {
+    const option = base.sourceOptions.friends.find((x) => x.key === key);
+    if (!option) return focusUnavailable(model, segId, metric, fromSec, toSec, base, null, '该角色不在当前战斗段的来源列表中。');
+    const p = win ? aggregateWindow(model, seg, win).players.get(key) : seg.players.get(key);
+    const active = p && (p.damage > 0 || p.heal > 0 || p.taken > 0 || p.deaths > 0 || p.casts > 0 || p.interrupts > 0 || p.dispels > 0);
+    if (!active) return focusUnavailable(model, segId, metric, fromSec, toSec, base, { kind: 'friend', key, label: option.name }, '该玩家在当前时间选区内没有可归纳的活动记录。');
+    const rows = [mkMeter(p, dur, win ? true : seg.isEncounter, metric)];
+    const abList = (m) => sortedAbilityList(m || new Map(), [...(m || new Map()).values()].reduce((s, a) => s + a.total, 0)).slice(0, Math.max(1, top));
+    const b = Math.max(1, Math.ceil(dur / 300));
+    const len = Math.max(1, Math.ceil((dur + 0.001) / b));
+    const series = (src) => { const a = new Array(len).fill(0); for (const [sec, v] of Object.entries(src || {})) { const i = Math.floor(Number(sec) / b); if (i >= 0 && i < len) a[i] += Number(v) || 0; } return a.map(Math.round); };
+    // 整场直接读玩家的绝对秒桶；窗口聚合只重放统计不写逐秒桶，必须按窗口原点重放逐秒曲线。
+    const wseries = win ? buildWindowSeries(model, seg, key, win, b) : null;
+    const timeline = { bucketSec: b, durationSec: dur, damage: wseries ? wseries.damage.values : series(p.dmgBySec), heal: wseries ? wseries.heal.values : series(p.healBySec), taken: wseries ? wseries.taken.values : series(p.takenBySec), totals: {}, deaths: [] };
+    return {
+      ...base, available: true, focus: { kind: 'friend', key, label: option.name }, rows, timeline,
+      totals: { damage: Math.round(p.damage || 0), heal: Math.round(p.heal || 0), overheal: Math.round(p.healOver || 0), taken: Math.round(p.taken || 0), absorbed: Math.round(p.absorbed || 0), takenAbsorbed: Math.round(p.takenAbsorbed || 0), deaths: p.deaths || 0, feignDeaths: p.feignDeaths || 0, totalDamage: Math.round(p.damage || 0), totalHeal: Math.round(p.heal || 0), totalTaken: Math.round(p.taken || 0) },
+      abilities: { damage: abList(p.dmgAb), heal: abList(p.healAb), taken: abList(p.takenAb) },
+      takenBreakdown: {}, deaths: base.deaths.filter((d) => d.guid === key), feigns: base.feigns.filter((d) => d.guid === key),
+      events: base.events.filter((e) => e.srcGuid === key || e.guid === key), keys: { damage: 0, deaths: base.deaths.filter((d) => d.guid === key).length, feigns: base.feigns.filter((d) => d.guid === key).length },
+    };
+  }
+  if (kind === 'enemy') {
+    let option = base.sourceOptions.enemies.find((x) => x.key === key);
+    const segStart = seg.start ?? 0, segEnd = encounterEventEnd(seg);
+    // 兼容 0.16.0 初版及 AI 工具已使用的 enemy:<目标GUID>：仅命中这一个 GUID，不与同名怪合并。
+    const legacyGuid = option ? '' : key;
+    if (!option && legacyGuid && !/^(name|guid):/.test(legacyGuid)) {
+      let total = 0, hits = 0, name = '';
+      for (const ev of (model.segments[0] && model.segments[0].rawEvents) || []) {
+        if (ev.t < segStart || ev.t > segEnd) continue;
+        if (ev.k !== EV_DAMAGE || !(ev.a > 0) || !ev.src || ev.dst || String(ev.tgid || '') !== legacyGuid) continue;
+        total += ev.a; hits += 1;
+        if (!name) name = String(ev.tname || '');
+      }
+      if (total > 0) option = { key: legacyGuid, name: name || legacyGuid, label: name || legacyGuid, total: Math.round(total), hits, instances: 1, guids: [legacyGuid] };
+    }
+    if (!option) return focusUnavailable(model, segId, metric, fromSec, toSec, base, null, '该敌方目标在当前战斗段中没有可归属的伤害记录。');
+    const focusMeta = { kind: 'enemy', key: option.key, label: option.name, instances: option.instances || 1 };
+    if (metric !== 'damage') return focusUnavailable(model, segId, metric, fromSec, toSec, base, focusMeta, '敌方目标只支持查看它受到的伤害，请切到「伤害」页。');
+    const players = win ? aggregateWindow(model, seg, win).players : seg.players;
+    const enemies = new Map(); let total = 0; let hits = 0;
+    const ab = new Map(); const secs = new Array(Math.max(1, Math.ceil((dur + 0.001) / Math.max(1, Math.ceil(dur / 300))))).fill(0);
+    const b = Math.max(1, Math.ceil(dur / 300));
+    const start = seg.start ?? 0;
+    const winLimits = win ? rawWindowLimits(seg, win) : null;
+    const byName = option.key.startsWith('name:');
+    const groupedName = byName ? option.key.slice(5) : '';
+    const singleGuid = byName ? '' : (option.key.startsWith('guid:') ? option.key.slice(5) : option.key);
+    for (const ev of (model.segments[0] && model.segments[0].rawEvents) || []) {
+      if (ev.t < segStart || ev.t > segEnd) continue;
+      if (ev.k !== EV_DAMAGE || !(ev.a > 0) || !ev.src || ev.dst) continue;
+      if (byName) {
+        if (String(ev.tname || '').trim() !== groupedName) continue;
+      } else if (String(ev.tgid || '') !== singleGuid) continue;
+      if (winLimits && (ev.t < winLimits.fromMs || ev.t > winLimits.toMs || (ev.t >= winLimits.toMs && !winLimits.includesRightEdge))) continue;
+      const p = players.get(ev.src);
+      if (!p) continue;
+      let r = enemies.get(ev.src);
+      if (!r) { r = { guid: ev.src, name: p.name, damage: 0, hits: 0, crits: 0, maxHit: 0 }; enemies.set(ev.src, r); }
+      r.damage += ev.a; r.hits += 1; r.crits += ev.c ? 1 : 0; r.maxHit = Math.max(r.maxHit, ev.a);
+      total += ev.a; hits += 1;
+      let a = ab.get(String(ev.id));
+      if (!a) { a = { id: ev.id, name: ev.n || String(ev.id), total: 0, hits: 0, crits: 0, max: 0, over: 0 }; ab.set(String(ev.id), a); }
+      a.total += ev.a; a.hits += 1; a.crits += ev.c ? 1 : 0; a.max = Math.max(a.max, ev.a); a.over += ev.o || 0;
+      const idx = Math.floor(((ev.t - (win ? win.fromMs : start)) / 1000) / b);
+      if (idx >= 0 && idx < secs.length) secs[idx] += ev.a;
+    }
+    if (!(total > 0)) return focusUnavailable(model, segId, metric, fromSec, toSec, base, focusMeta, '所选时间范围内没有该敌方目标受到的可归属伤害。');
+    const rows = [...enemies.values()].map((r) => ({ ...r, damage: Math.round(r.damage), dps: Math.round((r.damage / Math.max(dur, 0.001)) * 10) / 10, critPct: r.hits > 0 ? Math.round((r.crits / r.hits) * 1000) / 10 : 0, pct: total > 0 ? Math.round((r.damage / total) * 1000) / 10 : 0 })).sort((x, y) => y.damage - x.damage || y.hits - x.hits || x.name.localeCompare(y.name, 'zh-CN'));
+    const abilities = sortedAbilityList(ab, total).slice(0, Math.max(1, top));
+    return {
+      ...base, available: true, focus: focusMeta, target: { kind: 'enemy', key: option.key, guid: byName ? '' : singleGuid, guids: option.guids || (singleGuid ? [singleGuid] : []), name: option.name, instances: option.instances || 1 },
+      rows, timeline: { bucketSec: b, durationSec: dur, damage: secs.map(Math.round), heal: [], taken: [], totals: {}, deaths: [] },
+      totals: { damage: Math.round(total), heal: 0, overheal: 0, taken: Math.round(total), absorbed: 0, takenAbsorbed: 0, deaths: 0, feignDeaths: 0, totalDamage: Math.round(total), totalHeal: 0, totalTaken: Math.round(total) },
+      abilities: { damage: abilities, heal: [], taken: abilities }, takenBreakdown: {}, deaths: [], feigns: [], events: [], keys: { damage: abilities.length, deaths: 0, feigns: 0 },
+    };
+  }
+  return focusUnavailable(model, segId, metric, fromSec, toSec, base, null, '无法识别所选来源。');
 }
 
 function mergeAbility(map, key, a) {
@@ -1169,13 +1352,13 @@ function buildWindowSeries(model, seg, guid, win, bucketSec) {
   const len = Math.max(1, Math.ceil((win.durationSec + 0.001) / b));
   const out = { damage: new Array(len).fill(0), heal: new Array(len).fill(0), taken: new Array(len).fill(0) };
   const start = seg.start ?? 0;
-  const endMs = start + Math.max(0, seg.durationMs ?? 0);
-  const includesRightEdge = win.toMs >= endMs - 0.5;
+  const limits = rawWindowLimits(seg, win);
+  const includesRightEdge = limits.includesRightEdge;
   const raw = (model.segments[0] && model.segments[0].rawEvents) || [];
   for (const ev of raw) {
     if (ev.t < start || ev.t < win.fromMs) continue;
-    if (ev.t > win.toMs) break;
-    if (ev.t >= win.toMs && !(includesRightEdge && ev.t <= win.toMs)) continue;
+    if (ev.t > limits.toMs) break;
+    if (ev.t >= limits.toMs && !includesRightEdge) continue;
     const sec = Math.floor((ev.t - win.fromMs) / 1000);
     const idx = Math.floor(sec / b);
     if (idx < 0 || idx >= len) continue;

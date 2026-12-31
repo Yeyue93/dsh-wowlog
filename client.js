@@ -883,6 +883,40 @@ window.__ModuleLoader__.load({
       '.wl-tipHint{margin-top:6px;font-size:11px;color:var(--wl-sub,#6b7280);}',
       '.wl-tipNote{margin-top:6px;font-size:11.5px;color:var(--wl-sub,#6b7280);}',
       '.wl-tipFoot{margin-top:8px;padding-top:6px;border-top:1px solid var(--wl-border,rgba(15,23,42,.1));font-size:10.5px;color:var(--wl-sub,#6b7280);line-height:1.45;}',
+      '.wl-focusPicker{display:flex;flex-direction:column;gap:8px;margin-top:12px;padding-top:11px;border-top:1px solid var(--wl-border);min-width:0;}',
+      '.wl-focusRow{display:flex;align-items:center;gap:8px 12px;min-width:0;flex-wrap:wrap;}',
+      '.wl-focusLabel{flex:0 0 auto;font-size:12px;font-weight:700;color:var(--wl-gold,#c9a24b);letter-spacing:.5px;white-space:nowrap;}',
+      '.wl-focusKinds{display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:9px;background:var(--wl-l2);flex:0 0 auto;}',
+      '.wl-focusKind{appearance:none;border:0;background:transparent;color:var(--wl-sub);font:inherit;font-size:12px;font-weight:600;line-height:1.35;padding:5px 12px;border-radius:7px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;transition:background .12s,color .12s;}',
+      '.wl-focusKind:hover{color:var(--wl-text);}',
+      '.wl-focusKind:disabled{opacity:.42;cursor:default;color:var(--wl-sub);}',
+      '.wl-focusKind:focus-visible,.wl-focusOption:focus-visible{outline:2px solid var(--wl-gold);outline-offset:1px;}',
+      '.wl-focusKind.is-on{background:var(--wl-gold-soft);color:var(--wl-gold);box-shadow:inset 0 0 0 1px rgba(201,162,75,.42);}',
+      '.wl-focusKindCount{font-size:10.5px;font-weight:500;opacity:.82;font-variant-numeric:tabular-nums;}',
+      '.wl-focusHint{font-size:11.5px;line-height:1.45;color:var(--wl-sub);min-width:0;margin-left:auto;}',
+      '.wl-focusChoices{display:flex;align-items:stretch;gap:6px;min-width:0;overflow-x:auto;padding:1px 1px 5px;scrollbar-width:thin;scroll-snap-type:x proximity;}',
+      '.wl-focusOption{appearance:none;flex:0 0 auto;max-width:290px;display:flex;align-items:center;gap:7px;padding:6px 10px;border-radius:9px;border:1px solid var(--wl-border);background:var(--wl-bg);color:var(--wl-text);font:inherit;text-align:left;cursor:pointer;scroll-snap-align:start;transition:border-color .12s,background .12s,box-shadow .12s;}',
+      '.wl-focusOption:hover{border-color:var(--wl-border2);background:var(--wl-l2);}',
+      '.wl-focusOption.is-on{border-color:rgba(201,162,75,.72);background:var(--wl-gold-soft);box-shadow:inset 0 0 0 1px rgba(201,162,75,.16);}',
+      '.wl-focusDot{width:7px;height:7px;border-radius:50%;flex:0 0 7px;}',
+      '.wl-focusOptBody{display:flex;flex-direction:column;gap:1px;min-width:0;}',
+      '.wl-focusOptName{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:650;line-height:1.4;white-space:nowrap;}',
+      '.wl-focusOptMain{max-width:158px;overflow:hidden;text-overflow:ellipsis;}',
+      '.wl-focusOptRest{max-width:104px;overflow:hidden;text-overflow:ellipsis;font-weight:500;font-size:10.5px;color:var(--wl-sub);}',
+      '.wl-focusOptSub{font-size:10.5px;line-height:1.35;color:var(--wl-sub);white-space:nowrap;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;}',
+      '.wl-focusOptSub b{color:var(--wl-text);font-weight:650;}',
+      '.wl-focusPlaceholder{font-size:11.5px;line-height:1.6;color:var(--wl-sub);padding:2px 0;min-height:22px;}',
+      '.wl-focusSelectWrap{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;min-width:0;max-width:100%;}',
+      '.wl-focusSelect{appearance:auto;min-width:min(300px,100%);max-width:100%;height:34px;padding:4px 28px 4px 10px;border-radius:9px;border:1px solid var(--wl-border);background:var(--wl-bg);color:var(--wl-text);font:inherit;font-size:12.5px;font-weight:600;line-height:1.4;cursor:pointer;}',
+      '.wl-focusSelect:hover{border-color:var(--wl-border2);}',
+      '.wl-focusSelect:focus-visible{outline:2px solid var(--wl-gold);outline-offset:1px;}',
+      '.wl-focusSelectMeta{font-size:11px;line-height:1.45;color:var(--wl-sub);font-variant-numeric:tabular-nums;}',
+      '.wl-focusSelectMeta b{color:var(--wl-text);font-weight:650;}',
+      '@container (max-width:720px){.wl-focusHint{margin-left:0;flex:1 1 100%;}.wl-focusOption{padding:6px 9px;}.wl-focusKind{padding:5px 10px;}.wl-focusSelectWrap{width:100%;}.wl-focusSelect{width:100%;min-width:0;}}',
+      '.wl-focusEmpty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;min-height:210px;padding:40px 18px;box-sizing:border-box;}',
+      '.wl-focusEmptyMark{font-size:28px;line-height:1;margin-bottom:12px;color:var(--wl-gold,#c9a24b);opacity:.9;}',
+      '.wl-focusEmptyTitle{font-size:18px;font-weight:700;color:var(--wl-text,#e8eaed);}',
+      '.wl-focusEmptyDetail{margin-top:8px;max-width:560px;font-size:12.5px;line-height:1.6;color:var(--wl-sub,#8b93a6);}',
     ].join('\n');
 
     function ensureStyle() {
@@ -947,7 +981,27 @@ window.__ModuleLoader__.load({
       var win = s.window && s.window.active ? s.window : null;
       if (win) dur = Math.max(num(win.durationSec), 0.001);
       var overhealPct = tot.totalHeal > 0 ? (num(tot.overheal) / (num(tot.totalHeal) + num(tot.overheal))) * 100 : 0;
-      var cards = [
+      var focus = s.focus || { kind: 'all' };
+      var cards = focus.kind === 'enemy' ? (function () {
+        var rows = s.rows || [];
+        var hits = 0, crits = 0;
+        rows.forEach(function (r) { hits += num(r.hits); crits += num(r.crits); });
+        return [
+          win ? { label: '选区时长', dot: '#c9a24b', v: shortDur(win.durationSec), sub: '整场 ' + clock(seg.durationSec) + ' · 比率按选区时长' }
+            : { label: '战斗时长', dot: '#c9a24b', v: clock(seg.durationSec), sub: '敌方目标承伤视角' },
+          { label: '目标受到伤害', dot: '#d0754a', v: fmt(tot.totalDamage), sub: 'DPS ' + fmt(num(tot.totalDamage) / dur) + ' · 有效伤害' },
+          { label: '出手来源', dot: '#5aa8d8', v: rows.length + ' 人', sub: '友方玩家 · 宠物归主人' },
+          { label: '有效命中', dot: '#8a7bd8', v: exact(hits), sub: '暴击 ' + pct(hits > 0 ? (crits / hits) * 100 : 0) },
+          { label: '承伤技能', dot: '#b58a5a', v: (s.abilities && s.abilities.damage ? s.abilities.damage.length : 0) + ' 项', sub: '按该目标受到的有效伤害归集' },
+        ];
+      })() : focus.kind === 'friend' ? [
+        win ? { label: '选区时长', dot: '#c9a24b', v: shortDur(win.durationSec), sub: '整场 ' + clock(seg.durationSec) + ' · 比率按选区时长' }
+          : { label: '战斗时长', dot: '#c9a24b', v: clock(seg.durationSec), sub: '个人视角 · ' + focus.label },
+        { label: '个人伤害', dot: '#d0754a', v: fmt(tot.totalDamage), sub: 'DPS ' + fmt(num(tot.totalDamage) / dur) },
+        { label: '个人治疗', dot: '#3f9e7a', v: fmt(tot.totalHeal), sub: 'HPS ' + fmt(num(tot.totalHeal) / dur) + ' · 过量 ' + pct(overhealPct) },
+        { label: '个人承伤', dot: '#8a7bd8', v: fmt(tot.totalTaken), sub: 'DTPS ' + fmt(num(tot.totalTaken) / dur) },
+        { label: '阵亡 / 假死', dot: '#d2554f', v: String(tot.deaths || 0) + ' / ' + String(tot.feignDeaths || 0), sub: '阵亡 ' + String(tot.deaths || 0) + ' 次 · 假死 ' + String(tot.feignDeaths || 0) + ' 次（不计阵亡）' },
+      ] : [
         win
           ? { label: '选区时长', dot: '#c9a24b', v: shortDur(win.durationSec), sub: '整场 ' + clock(seg.durationSec) + ' · 比率按选区时长' }
           : { label: '战斗时长', dot: '#c9a24b', v: clock(seg.durationSec), sub: seg.isEncounter ? ('团队 ' + (seg.groupSize || '--') + ' 人 · 难度 ' + (seg.difficulty || '--')) : '全部记录总时长' },
@@ -963,6 +1017,178 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wl-statS' }, c.sub)
         );
       }));
+    }
+
+    function FocusPicker(props) {
+      var s = props.summary || {}, f = s.focus || { kind: 'all', key: 'all', label: '全部来源' };
+      var opts = s.sourceOptions || { friends: [], enemies: [] };
+      var metric = METRICS[props.metric] || METRICS.damage;
+      var friends = (opts.friends || []).slice().sort(function (a, b) {
+        return num(b[metric.totalKey]) - num(a[metric.totalKey]) || String(a.name).localeCompare(String(b.name), 'zh-CN');
+      });
+      var enemies = (opts.enemies || []).slice();
+      var kind = f.kind === 'friend' || f.kind === 'enemy' ? f.kind : 'all';
+      var profiles = s.profiles || {};
+      var teamTotal = friends.reduce(function (n, o) { return n + num(o[metric.totalKey]); }, 0);
+      var inWindow = !!(s.window && s.window.active);
+      var hint = kind === 'friend' ? ('只看 ' + f.label + ' 本人 · 个人面板保留在右侧')
+        : kind === 'enemy' ? (metric.key === 'damage' ? ('只看「' + f.label + '」受到的友方有效伤害' + (num(f.instances) > 1 ? ' · 同名 ' + f.instances + ' 个目标实例已合并' : '')) : (f.label + ' · 仅支持伤害页，切治疗/承伤会明确显示无数据参考'))
+          : ('仅限当前单场 Boss 战 · 友方 ' + friends.length + ' 人 · 敌方 ' + enemies.length + ' 组（同名已合并）');
+      function chooseKind(k) {
+        if (typeof props.onChange !== 'function') return;
+        if (k === 'all') { if (kind !== 'all') props.onChange('all'); return; }
+        var list = k === 'friend' ? friends : enemies;
+        if (!list.length) return;
+        if (kind !== k) props.onChange(k + ':' + encodeURIComponent(list[0].key));
+      }
+      function kindButton(k, label, count) {
+        var on = kind === k;
+        return h('button', {
+          key: k, type: 'button', role: 'tab', 'aria-selected': on, disabled: k !== 'all' && count === 0,
+          className: 'wl-focusKind' + (on ? ' is-on' : ''),
+          title: k === 'all' ? '返回全部来源（全团 / 全场）' : k === 'friend' ? '切换友方视角，在下一行选择本场具体玩家' : '切换敌方视角，在下拉菜单中选择当前首领战的具体目标（同名怪合并）',
+          onClick: function () { chooseKind(k); }
+        }, label, k === 'all' ? null : h('span', { className: 'wl-focusKindCount' }, String(count)));
+      }
+      var choices;
+      if (kind === 'friend') {
+        choices = friends.length ? friends.map(function (o) {
+          var on = f.kind === 'friend' && f.key === o.key;
+          var prof = profiles[o.key] || null;
+          var cc = prof && prof.className ? classColorFor(prof.className) : colorFor(o.key);
+          var n = splitName(o.name);
+          var val = num(o[metric.totalKey]);
+          var share = teamTotal > 0 ? (val / teamTotal) * 100 : 0;
+          return h('button', {
+            key: 'friend:' + o.key, type: 'button', 'aria-pressed': on,
+            className: 'wl-focusOption' + (on ? ' is-on' : ''),
+            title: '友方 · ' + o.name + ' · ' + metric.label + ' ' + exact(val) + (prof && prof.className ? ' · ' + prof.className : ''),
+            'aria-label': '友方 ' + o.name + '，' + metric.label + ' ' + exact(val),
+            onClick: function () { if (typeof props.onChange === 'function') props.onChange('friend:' + encodeURIComponent(o.key)); }
+          },
+            h('span', { className: 'wl-focusDot', style: { background: cc } }),
+            h('span', { className: 'wl-focusOptBody' },
+              h('span', { className: 'wl-focusOptName' },
+                h('span', { className: 'wl-focusOptMain' }, n.main),
+                n.rest ? h('span', { className: 'wl-focusOptRest' }, n.rest) : null
+              ),
+              h('span', { className: 'wl-focusOptSub' }, h('b', null, fmt(val)), ' ' + (metric.key === 'heal' ? '治疗' : metric.key === 'taken' ? '承伤' : '伤害') + ' · ' + metric.rateLabel + ' ' + fmt(num(o[metric.rateKey])) + ' · 占比 ' + pct(share))
+            )
+          );
+        }) : h('div', { className: 'wl-focusPlaceholder' }, '本场没有可选的友方玩家。');
+      } else if (kind === 'enemy') {
+        choices = enemies.length ? (function () {
+          var selected = null;
+          enemies.forEach(function (o) {
+            if (!selected && f.kind === 'enemy' && (f.key === o.key || o.name === f.label)) selected = o;
+          });
+          if (!selected && kind === 'enemy') selected = enemies[0];
+          return h('div', { className: 'wl-focusSelectWrap' },
+            h('select', {
+              id: 'dsh-wowlog-focus-select', className: 'wl-focusSelect', 'aria-label': '选择本场敌方目标',
+              value: selected ? selected.key : '',
+              onChange: function (e) {
+                var val = e && e.target ? e.target.value : '';
+                if (val && typeof props.onChange === 'function') props.onChange('enemy:' + encodeURIComponent(val));
+              }
+            },
+              enemies.map(function (o) {
+                var instances = Math.max(1, num(o.instances) || 1);
+                return h('option', { key: o.key, value: o.key },
+                  o.name + ' (' + instances + ') · ' + (inWindow ? '整场受到伤害 ' : '受到伤害 ') + exact(o.total) + ' · ' + (inWindow ? '整场占比 ' : '占比 ') + pct(num(o.share))
+                );
+              })
+            ),
+            selected ? h('span', { className: 'wl-focusSelectMeta' },
+              (inWindow ? '整场统计 · ' : ''),
+              '同名目标实例 ', h('b', null, String(Math.max(1, num(selected.instances) || 1)) + ' 个'),
+              ' · 有效伤害合计 ', h('b', null, exact(selected.total)),
+              ' · 命中 ', h('b', null, exact(num(selected.hits)))
+            ) : null
+          );
+        })() : h('div', { className: 'wl-focusPlaceholder' }, '本场没有可选的敌方目标：没有归到具体敌人身上的友方有效伤害。');
+      } else {
+        choices = h('div', { className: 'wl-focusPlaceholder' }, '上面选择「友方」可挑本场任意玩家看个人数据；选择「敌方」可按目标查看它受到的伤害（同名怪合并）。');
+      }
+      return h('div', { className: 'wl-focusPicker' },
+        h('div', { className: 'wl-focusRow' },
+          h('span', { className: 'wl-focusLabel' }, '战斗来源'),
+          h('div', { className: 'wl-focusKinds', role: 'tablist', 'aria-label': '选择全部、友方或敌方' },
+            kindButton('all', '全部', null),
+            kindButton('friend', '友方', friends.length),
+            kindButton('enemy', '敌方', enemies.length)
+          ),
+          h('span', { className: 'wl-focusHint' }, hint)
+        ),
+        h('div', { className: 'wl-focusRow wl-focusChoices', role: 'group', 'aria-label': kind === 'friend' ? '选择本场友方玩家' : kind === 'enemy' ? '选择本场敌方目标' : '来源选择提示' }, choices)
+      );
+    }
+
+    function FocusRankingCard(props) {
+      var s = props.summary || {}, f = s.focus || { kind: 'all' }, rows = s.rows || [];
+      var metric = METRICS[props.metric] || METRICS.damage;
+      var enemy = f.kind === 'enemy';
+      var profiles = s.profiles || {};
+      var total = enemy ? num((s.totals || {}).totalDamage) : 0;
+      if (!enemy) rows.forEach(function (r) { total += num(r[metric.totalKey]); });
+      var maxRate = rows.reduce(function (m, r) { return Math.max(m, num(r[metric.rateKey])); }, 0) || 1;
+      var cols = enemy ? ['玩家', 'DPS', '对目标伤害', '占比', '暴击', '命中次数', '最高单击']
+        : metric.key === 'heal' ? ['玩家', 'HPS', '治疗总量', '占比', '过量治疗', '暴击', '死亡', '驱散']
+          : metric.key === 'taken' ? ['玩家', 'DTPS', '承伤总量', '占比', '死亡', '打断']
+            : ['玩家', 'DPS', '伤害总量', '占比', '暴击', '最高一击', '死亡', '打断'];
+      var title = enemy ? ('对「' + f.label + '」造成伤害的来源') : ('个人数据 · ' + f.label);
+      var note = enemy ? ('共 ' + rows.length + ' 名友方来源 · 目标合计 ' + fmt(total) + ' · 占比按目标承伤计算 · 点击来源可查看其整场个人详情')
+        : ('仅统计该玩家本人 · ' + metric.label + '按当前' + (s.window && s.window.active ? '选区' : '战斗段') + '计算');
+      return h('div', { className: 'wl-card' },
+        h('div', { className: 'wl-cardHead' },
+          h('div', { className: 'wl-cardTitle' }, title),
+          h('div', { className: 'wl-cardNote' }, note)
+        ),
+        h('div', { className: 'wl-cardBody' },
+          h('div', { className: 'wl-tableWrap' },
+            h('table', { className: 'wl-table' },
+              h('thead', null, h('tr', null, cols.map(function (c, i) { return h('th', { key: c + i, className: i === 0 ? 'is-left' : '' }, c); }))),
+              h('tbody', null, rows.map(function (r, i) {
+                var prof = r.profile || profiles[r.guid] || null;
+                var cc = prof && prof.className ? classColorFor(prof.className) : colorFor(r.guid);
+                var n = splitName(r.name);
+                var nameTip = r.name + (prof && prof.className ? ' · ' + prof.className : '');
+                var cells = [h('td', { key: 'player', className: 'is-left' }, h('div', { className: 'wl-playerCell' },
+                  h('span', { className: 'wl-pDot', style: { background: cc } }),
+                  h('span', { className: 'wl-pName', title: nameTip, style: { color: 'color-mix(in srgb, ' + cc + ' 74%, var(--wl-text))' } }, n.main),
+                  n.rest ? h('span', { className: 'wl-pRest', title: nameTip, style: { color: 'color-mix(in srgb, ' + cc + ' 52%, var(--wl-sub))' } }, n.rest) : null
+                ))];
+                cells.push(h('td', { key: 'rate' }, h('div', { className: 'wl-barWrap' },
+                  h('div', { className: 'wl-barBg', style: { width: Math.max(2, pctOf(num(r[metric.rateKey]), maxRate)) + '%', background: cc } }),
+                  h('span', { className: 'wl-barNum' }, exact(num(r[metric.rateKey])))
+                )));
+                cells.push(h('td', { key: 'total' }, h('span', { className: 'wl-total' }, exact(num(r[metric.totalKey])))));
+                cells.push(h('td', { key: 'share', className: 'wl-dim' }, pct(enemy ? num(r.pct) : pctOf(num(r[metric.totalKey]), total))));
+                if (enemy) {
+                  cells.push(h('td', { key: 'crit', className: 'wl-dim' }, pct(r.critPct)));
+                  cells.push(h('td', { key: 'hits', className: 'wl-dim' }, exact(r.hits)));
+                  cells.push(h('td', { key: 'max', className: 'wl-dim' }, exact(r.maxHit)));
+                } else if (metric.key === 'heal') {
+                  cells.push(h('td', { key: 'over', className: 'wl-dim' }, fmt(r.overheal)));
+                  cells.push(h('td', { key: 'crit', className: 'wl-dim' }, pct(r.critPct)));
+                  cells.push(h('td', { key: 'death', className: num(r.deaths) > 0 ? 'wl-danger' : 'wl-dim' }, String(r.deaths || 0)));
+                  cells.push(h('td', { key: 'disp', className: num(r.dispels) > 0 ? '' : 'wl-dim' }, String(r.dispels || 0)));
+                } else if (metric.key === 'taken') {
+                  cells.push(h('td', { key: 'death', className: num(r.deaths) > 0 ? 'wl-danger' : 'wl-dim' }, String(r.deaths || 0)));
+                  cells.push(h('td', { key: 'int', className: num(r.interrupts) > 0 ? '' : 'wl-dim' }, String(r.interrupts || 0)));
+                } else {
+                  cells.push(h('td', { key: 'crit', className: 'wl-dim' }, pct(r.critPct)));
+                  cells.push(h('td', { key: 'max', className: 'wl-dim' }, exact(r.maxHit)));
+                  cells.push(h('td', { key: 'death', className: num(r.deaths) > 0 ? 'wl-danger' : 'wl-dim' }, String(r.deaths || 0)));
+                  cells.push(h('td', { key: 'int', className: num(r.interrupts) > 0 ? '' : 'wl-dim' }, String(r.interrupts || 0)));
+                }
+                var pick = function () { if (r.guid && typeof props.onSelect === 'function') props.onSelect(r.guid); };
+                return h('tr', { key: r.guid || i, className: 'wl-row' + (props.selectedGuid === r.guid ? ' is-sel' : ''), tabIndex: 0, style: { cursor: 'pointer' }, onClick: pick, onKeyDown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } } }, cells);
+              }))
+            )
+          )
+        )
+      );
     }
 
     function SpecBadge(props) {
@@ -1273,7 +1499,7 @@ window.__ModuleLoader__.load({
       });
       return h('div', { className: 'wl-card wl-tlCard' },
         h('div', { className: 'wl-cardHead' },
-          h('div', { className: 'wl-cardTitle' }, '战斗时间轴',
+          h('div', { className: 'wl-cardTitle' }, props.focus && props.focus.kind === 'enemy' ? '目标承伤时间轴' : props.focus && props.focus.kind === 'friend' ? '个人战斗时间轴' : '战斗时间轴',
             shown ? h('span', { className: 'wl-tlSel' }, (isDragging ? '拉取中 ' : '选区 ') + rangeText + ' · ' + rangeDur) : null
           ),
           h('div', { className: 'wl-tlActions' },
@@ -3183,6 +3409,7 @@ window.__ModuleLoader__.load({
       var segSt = useState('auto'); var seg = segSt[0], setSeg = segSt[1];
       var metricSt = useState(function () { var m = readStored('dsh-wowlog.metric', 'damage'); return METRICS[m] ? m : 'damage'; }); var metric = metricSt[0], setMetric = metricSt[1];
       var summarySt = useState(null); var summary = summarySt[0], setSummary = summarySt[1];
+      var focusSt = useState('all'); var focus = focusSt[0], setFocus = focusSt[1];
       var sumErrSt = useState(''); var sumErr = sumErrSt[0], setSumErr = sumErrSt[1];
       var busySt = useState(false); var busy = busySt[0], setBusy = busySt[1];
       var selSt = useState(''); var selectedGuid = selSt[0], setSelectedGuid = selSt[1];
@@ -3240,7 +3467,7 @@ window.__ModuleLoader__.load({
             var files = d.files || [];
             var found = files.filter(function (f) { return f.path === prev; })[0];
             var next = found ? prev : (files[0] ? files[0].path : '');
-            if (next !== prev) { setSeg('auto'); setSummary(null); setSelectedGuid(''); setDetail(null); setEvents([]); setEventType('all'); }
+            if (next !== prev) { setSeg('auto'); setFocus('all'); setSummary(null); setSelectedGuid(''); setDetail(null); setEvents([]); setEventType('all'); }
             return next;
           });
         }).catch(function (e) { if (!alive) return; setLogsBusy(false); setLogsErr(errText(e)); });
@@ -3257,13 +3484,14 @@ window.__ModuleLoader__.load({
         if (!file) return;
         var alive = true;
         setBusy(true); setSumErr('');
-        var params = { file: file, seg: seg, metric: metric, top: 15 };
+        var params = { file: file, seg: seg, metric: metric, top: 15, focus: focus };
         if (range) { params.from = range.from; params.to = range.to; }
         apiFetch('/summary', params).then(function (d) {
           if (!alive) return;
           setSummary(d); setBusy(false);
           var rows = d.rows || [];
           setSelectedGuid(function (prev) {
+            if (d.focus && d.focus.kind === 'friend' && d.focus.key) return d.focus.key;
             if (prev && rows.some(function (r) { return r.guid === prev; })) return prev;
             return rows[0] ? rows[0].guid : '';
           });
@@ -3273,7 +3501,7 @@ window.__ModuleLoader__.load({
           if (range) { setRange(null); setSumErr(''); }
         });
         return function () { alive = false; };
-      }, [file, seg, metric, tick, range]);
+      }, [file, seg, metric, tick, range, focus]);
 
       // 玩家详情
       useEffect(function () {
@@ -3333,7 +3561,7 @@ window.__ModuleLoader__.load({
       // WCL 排名任务只对整场 Boss 战生效；后端立即返回 进行中/等待额度 状态，
       // 前端轮询进度；任务完成后整份日志所有 Boss 场次同时变为可用。
       useEffect(function () {
-        if (!file || compareOn || view === 'overview' || !wclIsEnc || !wclEncId || wclRangeActive) { setWclBusy(false); return; }
+        if (!file || compareOn || view === 'overview' || focus !== 'all' || !wclIsEnc || !wclEncId || wclRangeActive) { setWclBusy(false); return; }
         var alive = true;
         var req = wclReq;
         var timer = null;
@@ -3351,7 +3579,7 @@ window.__ModuleLoader__.load({
           setWclBusy(false); setWclErr(errText(e));
         });
         return function () { alive = false; if (timer) clearTimeout(timer); };
-      }, [file, view, wclSegId, wclEncId, wclIsEnc, compareOn, wclRangeActive, tick, wclReq.n, wclPoll]);
+      }, [file, view, wclSegId, wclEncId, wclIsEnc, compareOn, wclRangeActive, tick, wclReq.n, wclPoll, focus]);
 
       // 全日志评分总览：只读同一个已冻结结果；尚未完成时跟随后台任务轮询。
       useEffect(function () {
@@ -3377,12 +3605,17 @@ window.__ModuleLoader__.load({
         if (next === file) return;
         setWclData(null); setWclBusy(false); setWclErr('');
         setOverviewData(null); setOverviewBusy(false); setOverviewErr('');
-        setRange(null); setFile(next || ''); setSeg('auto'); setSelectedGuid(''); setDetail(null); setEvents([]); setEventType('all'); setSummary(null); setSumErr('');
+        setRange(null); setFocus('all'); setFile(next || ''); setSeg('auto'); setSelectedGuid(''); setDetail(null); setEvents([]); setEventType('all'); setSummary(null); setSumErr('');
       }
       function chooseSeg(next) {
         if (String(next) === String(seg)) return;
         setWclData(null); setWclBusy(false); setWclErr('');
-        setRange(null); setSeg(String(next)); setSummary(null); setSelectedGuid(''); setDetail(null); setEvents([]);
+        setRange(null); setFocus('all'); setSeg(String(next)); setSummary(null); setSelectedGuid(''); setDetail(null); setEvents([]);
+      }
+      function chooseFocus(next) {
+        var v = next || 'all';
+        if (v === focus) return;
+        setFocus(v); setSummary(null); setDetail(null); setEvents([]); setSumErr('');
       }
       function chooseMetric(next) {
         if (next === metric) return;
@@ -3427,6 +3660,7 @@ window.__ModuleLoader__.load({
         if (compareOn) { setCompareOn(false); return; }
         if (!file) return;
         if (view === 'overview') setView('detail');
+        setFocus('all'); setSummary(null);
         setChatErr('');
         if (range) { setRange(null); setSummary(null); }
         if (!cmpFile || !files.some(function (f) { return f.path === cmpFile; })) {
@@ -3451,7 +3685,7 @@ window.__ModuleLoader__.load({
         var aFile = file, aSeg = summary.seg.id;
         setWclData(null); setWclBusy(false); setWclErr('');
         setOverviewData(null); setOverviewBusy(false); setOverviewErr('');
-        setRange(null); setFile(cmpFile); setSeg(String(bSeg)); setSummary(null); setSelectedGuid(''); setDetail(null); setEvents([]); setEventType('all'); setSumErr('');
+        setRange(null); setFocus('all'); setFile(cmpFile); setSeg(String(bSeg)); setSummary(null); setSelectedGuid(''); setDetail(null); setEvents([]); setEventType('all'); setSumErr('');
         setCmpFile(aFile); setCmpSeg(String(aSeg)); setCmpSummary(null); setCmpData(null); setCmpErr('');
       }
       function selectRange(fromSec, toSec) {
@@ -3604,37 +3838,55 @@ window.__ModuleLoader__.load({
                   )
                 ),
                 h(MetricTabs, { value: metric, onChange: chooseMetric })
-              )
-            ),
-            h(SegmentChips, { segments: segs, value: seg, onChange: chooseSeg }),
-            h(StatCards, { summary: summary }),
-            !compareOn ? h(TimelineCard, {
-              timeline: summary.timeline, metric: metric, durationSec: summary.seg.durationSec,
-              range: range, loading: busy, onSelect: selectRange, onClear: clearRange
-            }) : null,
-            sumErr ? h('div', { className: 'wl-err' }, '分析失败：' + sumErr, h('button', { type: 'button', className: 'wl-btn', onClick: refresh }, '重试')) : null,
-            compareOn ? h(ComparePanel, {
-              data: cmpData, loading: cmpBusy, error: cmpErr, metric: metric,
-              files: files, cmpFile: cmpFile, cmpSeg: cmpSeg,
-              cmpSegments: (cmpSummary && cmpSummary.segments) || segs,
-              onFile: chooseCmpFile,
-              onSeg: function (next) { setCmpSeg(String(next)); },
-              onSwap: swapCompare,
-              onRefresh: refresh
-            }) : h('div', { className: 'wl-grid' },
-              h('div', { className: 'wl-col' },
-                h(RankingCard, { summary: summary, metric: metric, selectedGuid: selectedGuid, wcl: wclData, wclBusy: wclBusy, wclError: wclErr, rangeActive: wclRangeActive, onSelect: function (guid) { setSelectedGuid(guid); } }),
-                h(AbilityCard, { title: METRICS[metric].abilityTitle, list: (summary.abilities && summary.abilities[metric]) || [], color: METRICS[metric].color, metric: metric, breakdown: summary.takenBreakdown }),
-                h(EventsCard, { events: events, count: evCount, type: eventType, loading: evBusy, window: summary.window, onType: function (tp) { if (tp !== eventType) { setEventType(tp); } } })
               ),
-              h(PlayerPanel, { detail: detail, loading: detailBusy, error: detailErr, metric: metric, selectedGuid: selectedGuid, wcl: wclData, summary: summary })
+              h(SegmentChips, { segments: segs, value: seg, onChange: chooseSeg }),
+              !compareOn && summary.seg.isEncounter ? h(FocusPicker, { summary: summary, metric: metric, onChange: chooseFocus }) : null
             ),
-            !compareOn ? h(DeathRecapCard, { file: file, summary: summary, tick: tick, onAsk: askAI }) : null,
-            !compareOn && wclIsEnc && wclEncId ? h(WclCard, {
-              data: wclData, busy: wclBusy, error: wclErr, metric: metric, rangeActive: wclRangeActive,
-              region: (wclData && wclData.region) || 'TW',
-              onRefresh: function () { setWclReq({ n: wclReq.n + 1, force: true }); }
-            }) : null
+            !summary.available ? h('div', { className: 'wl-card wl-focusEmpty', role: 'status', 'aria-live': 'polite' },
+              h('div', { className: 'wl-focusEmptyMark' }, '∅'),
+              h('div', { className: 'wl-focusEmptyTitle' }, summary.unavailableMessage || '此项选择无数据参考'),
+              summary.unavailableDetail ? h('div', { className: 'wl-focusEmptyDetail' }, summary.unavailableDetail) : null
+            ) : h('div', null,
+              h(StatCards, { summary: summary }),
+              !compareOn ? h(TimelineCard, {
+                timeline: summary.timeline, metric: metric, durationSec: summary.seg.durationSec,
+                range: range, loading: busy, onSelect: selectRange, onClear: clearRange,
+                focus: summary.focus
+              }) : null,
+              sumErr ? h('div', { className: 'wl-err' }, '分析失败：' + sumErr, h('button', { type: 'button', className: 'wl-btn', onClick: refresh }, '重试')) : null,
+              compareOn ? h(ComparePanel, {
+                data: cmpData, loading: cmpBusy, error: cmpErr, metric: metric,
+                files: files, cmpFile: cmpFile, cmpSeg: cmpSeg,
+                cmpSegments: (cmpSummary && cmpSummary.segments) || segs,
+                onFile: chooseCmpFile,
+                onSeg: function (next) { setCmpSeg(String(next)); },
+                onSwap: swapCompare,
+                onRefresh: refresh
+              }) : summary.focus && summary.focus.kind === 'enemy' ? h('div', { className: 'wl-grid', style: { gridTemplateColumns: 'minmax(0,1fr)' } },
+                h('div', { className: 'wl-col' },
+                  h(FocusRankingCard, { summary: summary, metric: 'damage', selectedGuid: selectedGuid, onSelect: function (guid) { setSelectedGuid(guid); } }),
+                  h(AbilityCard, { title: '目标承伤技能构成', list: (summary.abilities && summary.abilities.damage) || [], color: '#d0754a', metric: 'damage', breakdown: {} })
+                )
+              ) : h('div', { className: 'wl-grid' },
+                h('div', { className: 'wl-col' },
+                  summary.focus && summary.focus.kind === 'friend'
+                    ? h(FocusRankingCard, { summary: summary, metric: metric, selectedGuid: selectedGuid, onSelect: function (guid) { setSelectedGuid(guid); } })
+                    : h(RankingCard, { summary: summary, metric: metric, selectedGuid: selectedGuid, wcl: wclData, wclBusy: wclBusy, wclError: wclErr, rangeActive: wclRangeActive, onSelect: function (guid) { setSelectedGuid(guid); } }),
+                  h(AbilityCard, {
+                    title: summary.focus && summary.focus.kind === 'friend' ? (metric === 'damage' ? '个人伤害技能构成' : metric === 'heal' ? '个人治疗技能构成' : '个人承伤构成') : METRICS[metric].abilityTitle,
+                    list: (summary.abilities && summary.abilities[metric]) || [], color: METRICS[metric].color, metric: metric, breakdown: summary.takenBreakdown
+                  }),
+                  !summary.focus || summary.focus.kind === 'all' ? h(EventsCard, { events: events, count: evCount, type: eventType, loading: evBusy, window: summary.window, onType: function (tp) { if (tp !== eventType) { setEventType(tp); } } }) : null
+                ),
+                h(PlayerPanel, { detail: detail, loading: detailBusy, error: detailErr, metric: metric, selectedGuid: selectedGuid, wcl: wclData, summary: summary })
+              ),
+              !compareOn && (!summary.focus || summary.focus.kind === 'all') ? h(DeathRecapCard, { file: file, summary: summary, tick: tick, onAsk: askAI }) : null,
+              !compareOn && (!summary.focus || summary.focus.kind === 'all') && wclIsEnc && wclEncId ? h(WclCard, {
+                data: wclData, busy: wclBusy, error: wclErr, metric: metric, rangeActive: wclRangeActive,
+                region: (wclData && wclData.region) || 'TW',
+                onRefresh: function () { setWclReq({ n: wclReq.n + 1, force: true }); }
+              }) : null
+            )
           ) : null,
 
           !summary && file && !sumErr && logs !== null ? h('div', { className: 'wl-loading', style: { marginTop: '36px' } }, h('div', { className: 'wl-spinner' }), busy ? '正在解析战斗日志，首次解析大文件约需几秒…' : '正在准备报告…') : null,

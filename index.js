@@ -8,7 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { parseLog, buildSummary, buildPlayer, buildDeath, buildComparison, listLogFiles, getSegMeta, resolveWindow, publicWindow } from './engine.js';
+import { parseLog, buildSummary, buildFocusSummary, buildPlayer, buildDeath, buildComparison, listLogFiles, getSegMeta, resolveWindow, publicWindow } from './engine.js';
 import { estimateWclRanks, renderWclEstimateText, canonicalProfiles, publicProfile, buildLogRankContext, triggerLogRankJob, resumeWclRankJobs, stopWclRankJobs, buildWclOverview } from './wcl.js';
 
 export const name = 'dsh-wowlog';
@@ -345,20 +345,34 @@ export function apply(ctx) {
     if (s.warnings && s.warnings.length) lines.push('提示：' + s.warnings.join('；'));
     lines.push(`当前查看：${s.seg.isEncounter ? 'Boss 战' : '全部记录'} #${s.seg.id}「${s.seg.name}」 时长 ${clockText(s.seg.durationSec)}${s.seg.isEncounter ? `；结果：${s.seg.success === 1 ? '击杀' : '未击杀/失败'}；团队 ${s.seg.groupSize || '?'} 人` : ''}`);
     if (s.window && s.window.active) lines.push(windowNote(s.window));
-    lines.push(`团队合计：伤害 ${fmt(s.totals.totalDamage)} / 治疗 ${fmt(s.totals.totalHeal)}（过量 ${fmt(s.totals.overheal)}）/ 承伤 ${fmt(s.totals.totalTaken)} / 阵亡 ${s.totals.deaths} 人次${s.totals.feignDeaths ? `（另识别猎人假死 ${s.totals.feignDeaths} 人次，已从阵亡排除）` : ''}。`);
+    const isFriend = s.focus && s.focus.kind === 'friend';
+    const isEnemy = s.focus && s.focus.kind === 'enemy';
+    if (isFriend) lines.push(`来源筛选：友方玩家「${s.focus.label}」；仅统计该玩家本人的数据，不混入队友。`);
+    else if (isEnemy) lines.push(`来源筛选：敌方目标「${s.focus.label}」受到的伤害${Number(s.focus.instances) > 1 ? `；本场同名目标的 ${s.focus.instances} 个实例已合并统计` : ''}；来源为对其造成有效伤害的友方玩家。`);
+    else lines.push('来源筛选：全部来源（全团/全场）。');
+    if (!s.available) {
+      lines.push(`\n${s.unavailableMessage || '此项选择无数据参考'}${s.unavailableDetail ? '：' + s.unavailableDetail : ''}`);
+      return lines.join('\n');
+    }
+    lines.push(`${isFriend ? '个人合计' : isEnemy ? '目标合计' : '团队合计'}：伤害 ${fmt(s.totals.totalDamage)} / 治疗 ${fmt(s.totals.totalHeal)}（过量 ${fmt(s.totals.overheal)}）/ ${isEnemy ? '受到伤害' : '承伤'} ${fmt(s.totals.totalTaken)} / 阵亡 ${s.totals.deaths} 人次${s.totals.feignDeaths ? `（另识别猎人假死 ${s.totals.feignDeaths} 人次，已从阵亡排除）` : ''}。`);
     if (s.segments.length > 1) {
       lines.push(`发现 ${s.segments.length - 1} 场首领遭遇（#id：名称 时长 结果），用 segment 参数切换；0=全部记录。`);
       lines.push('  ' + s.segments.slice(1).map((g) => `#${g.id} ${g.name} ${clockText(g.durationSec)} ${g.success === 1 ? '击杀' : '失败'}`).join('；').slice(0, 1800));
     }
-    lines.push(`\n排行（metric=${s.metric}）：`);
+    lines.push(`\n${isEnemy ? '对该目标造成伤害的友方玩家排行' : isFriend ? '个人数据' : '排行'}（metric=${s.metric}）：`);
     const key = s.metric === 'heal' ? 'heal' : s.metric === 'taken' ? 'taken' : 'damage';
     if (!s.rows.length) lines.push('（该段没有可归属到玩家的数据）');
     s.rows.slice(0, 25).forEach((r, i) => {
-      const main = s.metric === 'heal' ? `${fmt(r.heal)} 治疗，HPS ${fmt(r.hps)}，过量 ${fmt(r.overheal)}` : s.metric === 'taken' ? `${fmt(r.taken)} 承伤，DTPS ${fmt(r.dtps)}` : `${fmt(r.damage)} 伤害，DPS ${fmt(r.dps)}`;
-      lines.push(`${String(i + 1).padStart(2)}. ${r.name}  ${main}；HPS ${fmt(r.hps)}；阵亡 ${r.deaths}${r.feignDeaths ? `（另识别假死 ${r.feignDeaths} 次，不计阵亡）` : ''}；暴击率 ${r.critPct}%；打断 ${r.interrupts}；驱散 ${r.dispels}`);
+      if (isEnemy) {
+        // 敌方目标视角只归集「对该目标的有效伤害」；未计算这些来源玩家的阵亡/打断/驱散，不能补 0 冒充统计。
+        lines.push(`${String(i + 1).padStart(2)}. ${r.name}  ${fmt(r.damage)} 对目标伤害（${r.pct}%），DPS ${fmt(r.dps)}；暴击率 ${r.critPct}%；命中 ${r.hits} 次`);
+      } else {
+        const main = s.metric === 'heal' ? `${fmt(r.heal)} 治疗，HPS ${fmt(r.hps)}，过量 ${fmt(r.overheal)}` : s.metric === 'taken' ? `${fmt(r.taken)} 承伤，DTPS ${fmt(r.dtps)}` : `${fmt(r.damage)} 伤害，DPS ${fmt(r.dps)}`;
+        lines.push(`${String(i + 1).padStart(2)}. ${r.name}  ${main}；HPS ${fmt(r.hps)}；阵亡 ${r.deaths}${r.feignDeaths ? `（另识别假死 ${r.feignDeaths} 次，不计阵亡）` : ''}；暴击率 ${r.critPct}%；打断 ${r.interrupts}；驱散 ${r.dispels}`);
+      }
     });
-    lines.push('\n团队伤害技能构成：' + s.abilities.damage.slice(0, Math.max(5, Math.min(10, s.abilities.damage.length))).map((a) => `${a.name} ${fmt(a.total)}(${a.pct}%)`).join('、'));
-    if (s.abilities.heal.length) lines.push('团队治疗技能构成：' + s.abilities.heal.slice(0, 8).map((a) => `${a.name} ${fmt(a.total)}(${a.pct}%)`).join('、'));
+    lines.push(`\n${isEnemy ? '目标受到伤害技能构成' : isFriend ? '个人伤害技能构成' : '团队伤害技能构成'}：` + s.abilities.damage.slice(0, Math.max(5, Math.min(10, s.abilities.damage.length))).map((a) => `${a.name} ${fmt(a.total)}(${a.pct}%)`).join('、'));
+    if (s.abilities.heal.length) lines.push(`${isFriend ? '个人治疗技能构成' : '团队治疗技能构成'}：` + s.abilities.heal.slice(0, 8).map((a) => `${a.name} ${fmt(a.total)}(${a.pct}%)`).join('、'));
     if (s.deaths.length) lines.push('阵亡时间线：' + s.deaths.slice(0, 15).map((d) => `+${clockText(d.rel)} ${d.name}`).join('；'));
     if (s.feigns && s.feigns.length) lines.push('猎人假死（有本人恢复施法证据、无复活记录，不计阵亡）：' + s.feigns.slice(0, 15).map((d) => `+${clockText(d.rel)} ${d.name}（+${((d.evidence && d.evidence.activeAfterMs || 0) / 1000).toFixed(1)}s 后恢复施法「${d.evidence && d.evidence.resumedSpell || '?'}」）`).join('；'));
     if (s.events.some((e) => e.type === 'interrupt' || e.type === 'dispel')) {
@@ -534,7 +548,7 @@ export function apply(ctx) {
 
   tools.push({
     name: 'wowlog_analyze',
-    description: '解析并分析 WoW 战斗日志，输出 WCL 风格的团队概览：分段（Boss 遭遇）、伤害/治疗/承伤排行与百分比、DPS/HPS、阵亡、打断驱散、技能构成。支持从某个时间窗（from/to，秒，相对战斗段开始）拉取分段数据：只统计选区内事件，DPS/HPS/DTPS 按选区时长计算。默认分析最新日志的最新一场 Boss 战；也支持 metric=heal/taken 与 segment=0（全部记录）。',
+    description: '解析并分析 WoW 战斗日志，输出 WCL 风格的团队概览：分段（Boss 遭遇）、伤害/治疗/承伤排行与百分比、DPS/HPS、阵亡、打断驱散、技能构成。支持 from/to 秒级时间窗。支持来源筛选 focus：all（默认全团/全场）、friend:<玩家GUID>（只看该友方玩家本人）、enemy:name:<目标名称>（按本场同名怪合并后的目标，只看它受到的伤害及出手来源排行，仅 damage；界面选项的 key 即此格式）、enemy:<敌方目标GUID>（兼容旧调用，仅该 GUID）；目标无法归纳时明确返回「此项选择无数据参考」，不编造。默认分析最新日志的最新 Boss 战；也支持 metric=heal/taken 与 segment=0（全部记录）。',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -544,6 +558,7 @@ export function apply(ctx) {
         top: { type: 'integer', minimum: 1, maximum: 25, description: '技能构成显示条数（默认 10）' },
         from: { type: 'number', minimum: 0, description: '可选：时间窗起点（秒，相对该战斗段开始，如 60 或 60.5）；省略为 0' },
         to: { type: 'number', minimum: 0, description: '可选：时间窗终点（秒，必须大于 from）；省略为战斗段结束' },
+        focus: { type: 'string', description: '可选来源筛选：all／friend:<玩家GUID>／enemy:name:<本场同名合并的目标名>（或兼容的 enemy:<目标GUID>）；敌方仅支持 damage，同名目标跨 GUID 合并承伤，无法归纳时明确返回无数据' },
       },
     },
     output: {
@@ -554,8 +569,8 @@ export function apply(ctx) {
       const model = await ensureModel(args?.file);
       const segId = segIdOf(model, args?.segment);
       const metric = ['damage', 'heal', 'taken'].includes(args?.metric) ? args.metric : 'damage';
-      const s = attachSummaryProfiles(buildSummary(model, segId, metric, Math.min(25, Math.max(1, Number(args?.top) || 10)), args?.from, args?.to), model);
-      return { ok: true, text: renderSummaryText(s), segId, fileName: s.fileName, rows: s.rows.slice(0, 15), totals: s.totals, segments: s.segments, window: s.window, timeline: s.timeline };
+      const s = attachSummaryProfiles(buildFocusSummary(model, segId, metric, Math.min(25, Math.max(1, Number(args?.top) || 10)), args?.from, args?.to, args?.focus || 'all'), model);
+      return { ok: true, available: s.available, focus: s.focus, unavailableMessage: s.unavailableMessage || '', text: renderSummaryText(s), segId, fileName: s.fileName, rows: s.rows.slice(0, 15), totals: s.totals, segments: s.segments, window: s.window, timeline: s.timeline, sourceOptions: s.sourceOptions };
     },
   });
 
@@ -816,7 +831,7 @@ export function apply(ctx) {
         const seg = segIdOf(model, q.get('seg'));
         const metric = ['damage', 'heal', 'taken'].includes(q.get('metric')) ? q.get('metric') : 'damage';
         const top = Math.min(25, Math.max(1, Number(q.get('top')) || 12));
-        sendJson(res, 200, attachSummaryProfiles(buildSummary(model, seg, metric, top, q.get('from'), q.get('to')), model));
+        sendJson(res, 200, attachSummaryProfiles(buildFocusSummary(model, seg, metric, top, q.get('from'), q.get('to'), q.get('focus') || 'all'), model));
         // Kick off the log-wide WCL ranking job in the background; never block
         // the summary response on network work.
         try { triggerLogRankJob(buildLogRankContext(model)); } catch { /* best effort */ }
